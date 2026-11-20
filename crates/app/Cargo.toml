@@ -1,0 +1,12 @@
+﻿[package]
+name = "searsub-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+[dependencies]
+searsub-contracts.workspace = true
+searsub-automation.workspace = true
+searsub-editor.workspace = true
+searsub-media.workspace = true
+searsub-platform.workspace = true
+searsub-render.workspace = true

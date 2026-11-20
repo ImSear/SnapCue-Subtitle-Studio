@@ -1,0 +1,37 @@
+name: Bug report / Informe de error
+description: Something does not work as expected / Algo no funciona como se espera
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened? / ¿Qué ocurrió?
+      description: Say what you did, what you expected and what you saw instead. / Qué hiciste, qué esperabas y qué viste.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce / Pasos para reproducirlo
+      description: A short list. A sample .ass or a description of the video (codec, resolution) helps a lot. / Una lista corta. Un .ass de ejemplo o los datos del vídeo (códec, resolución) ayudan mucho.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: SnapCue version / Versión
+      description: Help ▸ About / Ayuda ▸ Acerca de
+      placeholder: "0.8.2"
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Windows and graphics card / Windows y tarjeta gráfica
+      placeholder: "Windows 11 23H2, NVIDIA RTX 4060"
+  - type: textarea
+    id: logs
+    attributes:
+      label: Console output / Salida de consola
+      description: Run `snapcue.exe` from a terminal with `SNAPCUE_TRACE=1` and paste what it prints. / Ejecuta `snapcue.exe` desde una terminal con `SNAPCUE_TRACE=1` y pega lo que imprime.
+      render: shell

@@ -1,0 +1,37 @@
+[package]
+name = "searsub"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "SnapCue: Subtitle Studio, editor de subtítulos (egui/eframe/wgpu) sobre los servicios reales"
+
+[[bin]]
+name = "snapcue"
+path = "src/main.rs"
+
+[dependencies]
+searsub-contracts.workspace = true
+searsub-editor.workspace = true
+searsub-platform.workspace = true
+searsub-app.workspace = true
+searsub-hwdec = { path = "../hwdec" }
+searsub-ai.workspace = true
+searsub-ui.workspace = true
+searsub-storage.workspace = true
+searsub-media.workspace = true
+searsub-render.workspace = true
+eframe.workspace = true
+egui-phosphor.workspace = true
+wgpu.workspace = true
+rfd.workspace = true
+arboard.workspace = true
+image.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+reqwest.workspace = true
+sha2 = "0.10"
+bzip2 = "0.6"
+tar = "0.4"
+
+[build-dependencies]
+embed-resource = "3"

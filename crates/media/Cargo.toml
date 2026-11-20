@@ -1,0 +1,12 @@
+﻿[package]
+name = "searsub-media"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+[dependencies]
+searsub-contracts.workspace = true
+libloading.workspace = true
+blake3.workspace = true
+rustfft.workspace = true
+memmap2.workspace = true
+tempfile.workspace = true

@@ -1,0 +1,9 @@
+﻿[package]
+name = "searsub-platform"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+[dependencies]
+searsub-contracts.workspace = true
+cpal.workspace = true
+windows.workspace = true

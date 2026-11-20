@@ -1,0 +1,19 @@
+name: Feature request / Solicitud de función
+description: Suggest an improvement / Sugiere una mejora
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do? / ¿Qué intentas hacer?
+      description: Describe the task, not only the solution. / Describe la tarea, no solo la solución.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help? / ¿Qué te ayudaría?
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: What do you do today? / ¿Qué haces hoy?

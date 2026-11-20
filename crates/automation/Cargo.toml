@@ -1,0 +1,13 @@
+﻿[package]
+name = "searsub-automation"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+[dependencies]
+searsub-contracts.workspace = true
+mlua.workspace = true
+regex.workspace = true
+
+[build-dependencies]
+cc = "1"
+luajit-src = ">= 210.6.0, < 210.7.0"

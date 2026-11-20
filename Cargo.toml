@@ -1,0 +1,58 @@
+[workspace]
+members = ["crates/*"]
+resolver = "2"
+
+[workspace.package]
+version = "0.8.2"
+edition = "2024"
+# El código fuente de los crates es MIT. El binario distribuido que incluye
+# ffms2.dll (FFMS2 5.0, GPLv3) se ofrece bajo GPLv3: ver LICENSE y
+# THIRD-PARTY.md. No distribuir el paquete declarándolo íntegramente MIT.
+license = "MIT"
+
+[workspace.dependencies]
+searsub-contracts = { path = "crates/contracts" }
+searsub-editor = { path = "crates/editor" }
+searsub-media = { path = "crates/media" }
+searsub-render = { path = "crates/render" }
+searsub-storage = { path = "crates/storage" }
+searsub-platform = { path = "crates/platform" }
+searsub-automation = { path = "crates/automation" }
+searsub-ai = { path = "crates/ai" }
+searsub-app = { path = "crates/app" }
+searsub-ui = { path = "crates/ui" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+memmap2 = "0.9"
+anyhow = "1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp"] }
+eframe = { version = "0.33", default-features = false, features = ["wgpu", "default_fonts", "x11", "wayland", "accesskit"] }
+# wgpu sin backend dx12: wgpu-hal 27.0.4 (dx12) exige windows 0.58 mientras
+# cpal fija windows 0.54 para gpu-allocator; vulkan+gles evitan ese choque
+# upstream hasta que las versiones se alineen.
+wgpu = { version = "27", default-features = false, features = ["vulkan", "gles"] }
+rfd = "0.16"
+# Iconos vectoriales de la interfaz (Phosphor); la 0.11 apunta a egui 0.33.
+egui-phosphor = { version = "0.11", default-features = false, features = ["regular", "bold", "fill"] }
+arboard = "3"
+tempfile = "3"
+libloading = "0.9"
+blake3 = "1"
+rusqlite = { version = "0.38", features = ["bundled"] }
+cpal = "0.16"
+rustfft = "6"
+# ONNX Runtime para el OCR PP-OCRv5 (crate `ai`): el build descarga el runtime
+# oficial (pyke CDN) y `copy-dylibs` deja onnxruntime.dll junto al ejecutable,
+# igual que ffms2/libass se toman de runtime/downloads. Sin Python en ejecución.
+ort = { version = "2.0.0-rc.14", default-features = false, features = ["std", "download-binaries", "tls-native", "copy-dylibs", "api-24"] }
+mlua = { version = "0.11", features = ["luajit52", "vendored", "send"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+base64 = "0.22"
+regex = "1"
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem", "Win32_System_Registry", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_HiDpi", "Win32_Security_Credentials", "Win32_System_SystemInformation", "Win32_Globalization"] }
+
+[profile.release]
+lto = "thin"
+strip = true
+

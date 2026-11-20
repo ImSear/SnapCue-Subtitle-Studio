@@ -1,0 +1,23 @@
+/target/
+/target-*/
+/dist/
+
+# Native artifacts and models are downloaded or built with the scripts in scripts/ (see README.md).
+/runtime/*.dll
+/runtime/models/
+/runtime/downloads/**/*.dll
+/runtime/downloads/**/*.lib
+/runtime/downloads/**/*.exe
+/runtime/downloads/**/*.onnx
+/runtime/downloads/**/*.7z
+/runtime/downloads/**/*.a
+/runtime/downloads/_staging_*/
+/runtime/downloads/whisper-models/
+/runtime/downloads/wix-3.14/
+/runtime/downloads/ffmpeg-8.1-lgpl-shared/
+/runtime/downloads/sherpa-onnx/
+/runtime/downloads/sherpa-models/
+
+*.tmp
+*.log
+*.autosave

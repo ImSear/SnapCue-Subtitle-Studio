@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 520 120" width="1040" height="240" role="img" aria-label="SnapCue: Subtitle Studio">
+  <g transform="scale(1.2)">
+  <defs>
+    <linearGradient id="sc-bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#121c26"/><stop offset="1" stop-color="#090d13"/></linearGradient>
+    <linearGradient id="sc-edge" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#3ddc97"/><stop offset="1" stop-color="#4ea1f5"/></linearGradient>
+    <linearGradient id="sc-spark" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#aaffd7"/><stop offset="1" stop-color="#ffffff"/></linearGradient>
+    <radialGradient id="sc-glow" cx="50%" cy="50%" r="50%"><stop offset="0" stop-color="#3ddc97" stop-opacity=".55"/><stop offset="1" stop-color="#3ddc97" stop-opacity="0"/></radialGradient>
+  </defs>
+  <rect x="4" y="4" width="92" height="92" rx="24" fill="url(#sc-bg)"/>
+  <rect x="4.8" y="4.8" width="90.4" height="90.4" rx="23.2" fill="none" stroke="url(#sc-edge)" stroke-opacity=".55" stroke-width="1.6"/>
+  <circle cx="50" cy="38" r="24" fill="url(#sc-glow)"/>
+  <g fill="none" stroke="url(#sc-edge)" stroke-width="6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M39 24H24V39"/><path d="M61 24H76V39"/><path d="M39 76H24V61"/><path d="M61 76H76V61"/>
+  </g>
+  <path d="M50 44V58" stroke="#e7ebf2" stroke-width="3.6" stroke-linecap="round"/>
+  <rect x="31" y="59.5" width="38" height="5.2" rx="2.6" fill="#e7ebf2"/>
+  <rect x="40" y="69" width="20" height="5.2" rx="2.6" fill="#3ddc97"/>
+  <path d="M50 24 L52.26 33.24 L61.5 35.5 L52.26 37.76 L50 47 L47.74 37.76 L38.5 35.5 L47.74 33.24 Z" fill="url(#sc-spark)"/>
+  </g>
+  <defs><linearGradient id="sc-word" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#3ddc97"/><stop offset="1" stop-color="#4ea1f5"/></linearGradient></defs>
+  <text x="146" y="70" font-family="Inter, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="58" font-weight="700" fill="#0b0e13">Snap<tspan fill="url(#sc-word)">Cue</tspan></text>
+  <text x="149" y="97" font-family="Inter, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="600" letter-spacing="4.2" fill="#5b6472">SUBTITLE STUDIO</text>
+</svg>
