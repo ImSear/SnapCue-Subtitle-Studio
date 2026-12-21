@@ -1,6 +1,6 @@
 use crate::ports::{FramePort, GuiFrameRequest, PlaybackPort, WaveformPort};
-use searsub_editor::{EditorSession, GridSelection, write_ass};
-use searsub_contracts::{Document, Time};
+use snapcue_editor::{EditorSession, GridSelection, write_ass};
+use snapcue_contracts::{Document, Time};
 #[derive(Debug, Default)]
 pub struct GuiView {
     pub editor: EditorSession,

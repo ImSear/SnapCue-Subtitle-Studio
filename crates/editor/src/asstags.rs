@@ -825,3 +825,241 @@ pub fn legacy_alignment(a: u8) -> u8 {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn first(text: &str) -> Tag {
+        parse(text).leading().expect("bloque")[0].tag.clone()
+    }
+
+    #[test]
+    fn every_simple_tag_parses_and_round_trips_byte_for_byte() {
+        let samples = [
+            r"{\an8}", r"{\a6}", r"{\pos(960,540)}", r"{\pos(10.5,-3)}", r"{\org(100,200)}", r"{\move(0,0,100,50)}",
+            r"{\move(0,0,100,50,200,800)}", r"{\fad(300,400)}", r"{\fade(255,0,255,0,500,1500,2000)}", r"{\frx15}", r"{\fry-20}",
+            r"{\frz90.5}", r"{\fr45}", r"{\fax0.2}", r"{\fay-0.1}", r"{\fscx120}", r"{\fscy80}", r"{\fs64}", r"{\fsp2}",
+            r"{\fnArial Black}", r"{\b1}", r"{\b700}", r"{\i1}", r"{\u0}", r"{\s1}", r"{\bord3}", r"{\xbord2}", r"{\ybord2}",
+            r"{\shad1.5}", r"{\xshad1}", r"{\yshad-1}", r"{\blur0.8}", r"{\be1}", r"{\1c&HFFFFFF&}", r"{\c&H0000FF&}", r"{\3c&H101010&}",
+            r"{\alpha&H80&}", r"{\1a&HFF&}", r"{\clip(0,0,1920,540)}", r"{\iclip(10,10,20,20)}", r"{\clip(m 0 0 l 100 0 100 100)}",
+            r"{\clip(2,m 0 0 l 100 0)}", r"{\k25}", r"{\kf30}", r"{\ko12}", r"{\K10}", r"{\q2}", r"{\r}", r"{\rSign}", r"{\fe128}", r"{\p1}",
+            r"{\t(\fscx120)}", r"{\t(0,500,\fscx120\fscy120)}", r"{\t(0,500,2,\frz90)}", r"{\t(1.5,\blur5)}", r"{\an8\pos(100,50)\fad(200,200)}",
+            r"{\t(0,100,\t(\fs50))}", r"{comentario}", r"{\desconocida12}",
+        ];
+        for sample in samples {
+            let text = format!("{sample}Hola");
+            assert_eq!(parse(&text).render(), text, "no es idempotente: {sample}");
+        }
+    }
+
+    #[test]
+    fn values_are_read_correctly() {
+        assert_eq!(first(r"{\an8}"), Tag::An(8));
+        assert_eq!(first(r"{\pos(960,540)}"), Tag::Pos(960.0, 540.0));
+        assert_eq!(first(r"{\move(0,0,100,50)}"), Tag::Move { x1: 0.0, y1: 0.0, x2: 100.0, y2: 50.0, t: None });
+        assert_eq!(first(r"{\move(0,0,100,50,200,800)}"), Tag::Move { x1: 0.0, y1: 0.0, x2: 100.0, y2: 50.0, t: Some((200, 800)) });
+        assert_eq!(first(r"{\fr45}"), Tag::Frz(45.0), "\\fr es \\frz");
+        assert_eq!(first(r"{\c&H0000FF&}"), Tag::Color(1, AssColor::rgb(255, 0, 0)));
+        assert_eq!(first(r"{\3c&H010203&}"), Tag::Color(3, AssColor::rgb(3, 2, 1)));
+        assert_eq!(first(r"{\alpha&H80&}"), Tag::Alpha(0, 0x80));
+        assert_eq!(first(r"{\2a&HFF&}"), Tag::Alpha(2, 0xFF));
+        assert_eq!(first(r"{\fnArial Black}"), Tag::Fn("Arial Black".into()));
+        assert_eq!(first(r"{\K10}"), Tag::K { kind: KKind::Kf, cs: 10 });
+        assert_eq!(first(r"{\i1}"), Tag::I(true));
+        assert_eq!(first(r"{\rSign}"), Tag::R(Some("Sign".into())));
+        assert_eq!(first(r"{\fade(255,0,255,0,500,1500,2000)}"), Tag::Fade { a1: 255, a2: 0, a3: 255, t1: 0, t2: 500, t3: 1500, t4: 2000 });
+        assert_eq!(first(r"{\clip(1,2,3,4)}"), Tag::Clip { inverse: false, shape: ClipShape::Rect(1.0, 2.0, 3.0, 4.0), scale: None });
+        assert_eq!(first(r"{\iclip(m 0 0 l 5 5)}"), Tag::Clip { inverse: true, shape: ClipShape::Vector("m 0 0 l 5 5".into()), scale: None });
+        assert_eq!(first(r"{\clip(2,m 0 0 l 5 5)}"), Tag::Clip { inverse: false, shape: ClipShape::Vector("m 0 0 l 5 5".into()), scale: Some(2) });
+    }
+
+    #[test]
+    fn names_are_matched_by_longest_prefix() {
+        // \fscx is not \fs, \fad is not \fade, \be is not \b, \iclip is not \i, \alpha is not \a…
+        assert_eq!(first(r"{\fscx120}"), Tag::Fscx(120.0));
+        assert_eq!(first(r"{\fs120}"), Tag::Fs(120.0));
+        assert_eq!(first(r"{\fad(1,2)}"), Tag::Fad(1, 2));
+        assert_eq!(first(r"{\be3}"), Tag::Be(3.0));
+        assert_eq!(first(r"{\bord3}"), Tag::Bord(3.0));
+        assert_eq!(first(r"{\blur3}"), Tag::Blur(3.0));
+        assert_eq!(first(r"{\b1}"), Tag::B(1));
+        assert_eq!(first(r"{\an5}"), Tag::An(5));
+        assert_eq!(first(r"{\kf5}"), Tag::K { kind: KKind::Kf, cs: 5 });
+        assert_eq!(first(r"{\shad2}"), Tag::Shad(2.0));
+        assert_eq!(first(r"{\s1}"), Tag::S(true));
+    }
+
+    #[test]
+    fn transforms_nest_and_keep_their_arguments() {
+        let line = parse(r"{\t(0,500,\fscx120\fscy120)\t(1,\blur5)\t(0,100,0.5,\frz90)}x");
+        let items = line.leading().unwrap();
+        assert_eq!(items.len(), 3);
+        match &items[0].tag {
+            Tag::T { t1, t2, accel, tags } => {
+                assert_eq!((*t1, *t2, *accel), (Some(0), Some(500), None));
+                assert_eq!(tags.iter().map(|i| i.tag.clone()).collect::<Vec<_>>(), [Tag::Fscx(120.0), Tag::Fscy(120.0)]);
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(&items[1].tag, Tag::T { t1: None, t2: None, accel: Some(a), .. } if *a == 1.0));
+        assert!(matches!(&items[2].tag, Tag::T { t1: Some(0), t2: Some(100), accel: Some(a), .. } if *a == 0.5));
+    }
+
+    #[test]
+    fn unknown_and_malformed_tags_are_kept_verbatim() {
+        for text in [r"{\foo12}x", r"{\pos(1,2}x", r"{\fs}x", r"{\clip(1,2)}x", r"{\fad(a,b)}x", r"{\t(oops)}x"] {
+            assert_eq!(parse(text).render(), text);
+        }
+        assert!(matches!(first(r"{\foo12}"), Tag::Unknown(_)));
+        assert!(matches!(first(r"{\fs}"), Tag::Unknown(_)));
+        assert_eq!(first("{nota}"), Tag::Comment("nota".into()));
+        // Unclosed brace: everything is text.
+        let open = parse("a {\\b1 sin cerrar");
+        assert_eq!(open.render(), "a {\\b1 sin cerrar");
+        assert!(open.leading().is_none());
+    }
+
+    #[test]
+    fn editing_one_tag_leaves_the_others_byte_for_byte() {
+        let mut line = parse(r"{\an8\1c&H00ff00&\fs50.0\pos(100,50)}Texto{\i1}más");
+        line.set(Tag::Pos(200.0, 60.5));
+        assert_eq!(line.render(), r"{\an8\1c&H00ff00&\fs50.0\pos(200,60.5)}Texto{\i1}más");
+        line.set(Tag::Fs(64.0));
+        assert_eq!(line.render(), r"{\an8\1c&H00ff00&\pos(200,60.5)\fs64}Texto{\i1}más");
+        line.remove(TagKind::An);
+        assert_eq!(line.render(), r"{\1c&H00ff00&\pos(200,60.5)\fs64}Texto{\i1}más");
+    }
+
+    #[test]
+    fn set_adds_a_leading_block_when_there_is_none_and_remove_drops_an_empty_one() {
+        let mut line = parse("Hola");
+        line.set(Tag::An(8));
+        assert_eq!(line.render(), r"{\an8}Hola");
+        line.remove(TagKind::An);
+        assert_eq!(line.render(), "Hola");
+        // Only the initial block is touched: a tag from another block does not count.
+        let mut later = parse(r"Hola{\an8}");
+        assert_eq!(later.get(TagKind::An), None);
+        later.set(Tag::An(7));
+        assert_eq!(later.render(), r"{\an7}Hola{\an8}");
+    }
+
+    #[test]
+    fn position_and_move_exclude_each_other_and_so_do_fad_and_fade() {
+        let mut line = parse(r"{\pos(1,2)}x");
+        line.set(Tag::Move { x1: 0.0, y1: 0.0, x2: 10.0, y2: 10.0, t: None });
+        assert_eq!(line.render(), r"{\move(0,0,10,10)}x");
+        line.set(Tag::Pos(5.0, 5.0));
+        assert_eq!(line.render(), r"{\pos(5,5)}x");
+        let mut fade = parse(r"{\fad(100,100)}x");
+        fade.set(Tag::Fade { a1: 255, a2: 0, a3: 255, t1: 0, t2: 100, t3: 900, t4: 1000 });
+        assert_eq!(fade.render(), r"{\fade(255,0,255,0,100,900,1000)}x");
+        let mut an = parse(r"{\a2}x");
+        an.set(Tag::An(8));
+        assert_eq!(an.render(), r"{\an8}x");
+    }
+
+    #[test]
+    fn colors_and_alpha_slots_are_independent() {
+        let mut line = parse(r"{\1c&HFFFFFF&\3c&H000000&}x");
+        line.set(Tag::Color(1, AssColor::rgb(255, 0, 0)));
+        assert_eq!(line.render(), r"{\3c&H000000&\1c&H0000FF&}x");
+        line.set(Tag::Alpha(0, 0x80));
+        line.set(Tag::Alpha(1, 0x40));
+        assert_eq!(line.get(TagKind::Alpha(0)), Some(&Tag::Alpha(0, 0x80)));
+        assert_eq!(line.get(TagKind::Alpha(1)), Some(&Tag::Alpha(1, 0x40)));
+        assert_eq!(line.get(TagKind::Color(3)), Some(&Tag::Color(3, AssColor::BLACK)));
+    }
+
+    #[test]
+    fn the_last_repeated_tag_wins() {
+        let line = parse(r"{\fs20\fs30}x");
+        assert_eq!(line.get(TagKind::Fs), Some(&Tag::Fs(30.0)));
+        // And what is inside \t does not count as a base value.
+        let timed = parse(r"{\t(0,100,\fs99)}x");
+        assert_eq!(timed.get(TagKind::Fs), None);
+    }
+
+    #[test]
+    fn plain_text_skips_tags_and_drawings_and_maps_breaks() {
+        assert_eq!(parse(r"{\an8}Hola\Nmundo{\i1}!").plain_text(), "Hola\nmundo!");
+        assert_eq!(parse(r"{\an8}Hola\Nmundo").plain_ass(), r"Hola\Nmundo");
+        assert_eq!(parse(r"a\hb").plain_text(), "a b");
+        assert_eq!(parse(r"{\p1}m 0 0 l 10 10{\p0}visible").plain_text(), "visible");
+        assert_eq!(parse("").plain_text(), "");
+        assert_eq!(parse(r"{\b1}{\i1}").plain_text(), "");
+    }
+
+    #[test]
+    fn syllables_split_by_char_word_or_manual_marks() {
+        let line = parse(r"{\an8}Hola mundo\Nfeliz");
+        assert_eq!(line.syllables(SyllableUnit::Word), ["Hola ", r"mundo\Nfeliz"]);
+        let chars = split_syllables("Ho la", SyllableUnit::Char);
+        assert_eq!(chars, ["H", "o ", "l", "a"], "el espacio se pega a la anterior");
+        assert_eq!(split_syllables("a\\Nb", SyllableUnit::Char), ["a\\N", "b"]);
+        assert_eq!(split_syllables("ka|ra|o|ke", SyllableUnit::Manual), ["ka", "ra", "o", "ke"]);
+        // CJK: one character per unit.
+        assert_eq!(split_syllables("黑暗收网", SyllableUnit::Char), ["黑", "暗", "收", "网"]);
+        assert!(split_syllables("", SyllableUnit::Char).is_empty());
+    }
+
+    #[test]
+    fn map_tags_scales_values_inside_and_outside_transforms() {
+        let mut line = parse(r"{\pos(100,50)\fs40\t(0,100,\fs80)\fnArial}x");
+        line.map_tags(&mut |tag| match tag {
+            Tag::Pos(x, y) => {
+                *x *= 2.0;
+                *y *= 2.0;
+            }
+            Tag::Fs(v) => *v *= 2.0,
+            _ => {}
+        });
+        assert_eq!(line.render(), r"{\pos(200,100)\fs80\t(0,100,\fs160)\fnArial}x");
+    }
+
+    #[test]
+    fn effective_values_fall_back_to_the_style() {
+        let style = StyleDef::default_style();
+        let plain = effective(&parse("Hola"), &style);
+        assert_eq!((plain.alignment, plain.font_size, plain.scale_x, plain.bord), (2, 48.0, 100.0, 2.0));
+        assert_eq!(plain.primary, AssColor::WHITE);
+        assert_eq!(plain.pos, None);
+        let tagged = effective(&parse(r"{\an7\fs30\fscx90\1c&H0000FF&\pos(1,2)\frz10}x"), &style);
+        assert_eq!((tagged.alignment, tagged.font_size, tagged.scale_x, tagged.rot_z), (7, 30.0, 90.0, 10.0));
+        assert_eq!(tagged.primary, AssColor::rgb(255, 0, 0));
+        assert_eq!(tagged.pos, Some((1.0, 2.0)));
+        // \fsc sets both axes, and the old alignment is converted.
+        let both = effective(&parse(r"{\fsc50\a6}x"), &style);
+        assert_eq!((both.scale_x, both.scale_y, both.alignment), (50.0, 50.0, 8));
+        assert_eq!((legacy_alignment(1), legacy_alignment(3), legacy_alignment(5), legacy_alignment(9), legacy_alignment(11)), (1, 3, 7, 4, 6));
+    }
+
+    #[test]
+    fn numbers_are_formatted_compactly() {
+        assert_eq!(fmt_num(100.0), "100");
+        assert_eq!(fmt_num(0.5), "0.5");
+        assert_eq!(fmt_num(-3.25), "-3.25");
+        assert_eq!(fmt_num(1.0 / 3.0), "0.333");
+        assert_eq!(fmt_num(0.0), "0");
+        assert_eq!(fmt_num(-0.0001), "0");
+    }
+
+    #[test]
+    fn real_world_lines_survive_a_round_trip() {
+        let lines = [
+            r"{\an8\fad(400,400)\blur40}♪al destino frío que me exige rendir ♪",
+            r"{\pos(378,486)}正面",
+            r"{\an5\pos(960,540)\fscx80\fscy80\t(0,300,\fscx100\fscy100)\1c&H00FF00&\3c&H202020&\bord4\blur1}Cartel de ejemplo",
+            r"{\k20}ka{\k30}ra{\k25}o{\k40}ke",
+            r"{\clip(m 100 100 l 200 100 200 200 100 200)}Recortado",
+            r"{\org(960,540)\frz-15\fay0.1}Girado",
+            "Sin etiquetas\\Ncon salto",
+            "{\\i1}Cursiva{\\i0} y normal",
+        ];
+        for text in lines {
+            assert_eq!(parse(text).render(), text);
+            let line = parse(text);
+            assert!(!line.plain_text().contains('{'), "{text}");
+        }
+    }
+}

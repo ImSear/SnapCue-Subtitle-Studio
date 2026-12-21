@@ -17,7 +17,7 @@
 
 use super::style_model::{StyleDef, style_format, styles_of};
 use crate::asstags::{ClipShape, Piece, Tag, fmt_num, parse};
-use searsub_contracts::{AssSection, Document};
+use snapcue_contracts::{AssSection, Document};
 
 /// What to do with the aspect ratio.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -330,3 +330,212 @@ pub fn fit_plain_script(doc: &mut Document, video: (u32, u32)) -> bool {
     true
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::style_model::default_style_format;
+    use snapcue_contracts::SubtitleLine;
+
+    fn opts(from: (u32, u32), to: (u32, u32)) -> ResampleOptions {
+        ResampleOptions::new(from, to)
+    }
+
+    fn style() -> StyleDef {
+        StyleDef { fontsize: 40.0, spacing: 1.0, outline: 2.0, shadow: 1.0, margin_l: 20, margin_r: 30, margin_v: 20, ..StyleDef::default_style() }
+    }
+
+    fn doc_720(text: &str) -> Document {
+        let mut doc = Document::default();
+        doc.sections = vec![
+            AssSection { name: "Script Info".into(), lines: vec!["ScriptType: v4.00+".into(), "PlayResX: 1280".into(), "PlayResY: 720".into()] },
+            AssSection {
+                name: "V4+ Styles".into(),
+                lines: vec![
+                    format!("Format: {}", default_style_format().join(", ")),
+                    format!("Style: {}", style().to_line(&default_style_format())),
+                ],
+            },
+        ];
+        doc.lines = vec![SubtitleLine { id: 1, text: text.into(), margin_l: "10".into(), margin_r: "0".into(), margin_v: "40".into(), ..SubtitleLine::default() }];
+        doc
+    }
+
+    #[test]
+    fn a_plain_script_fits_a_video_of_another_shape_without_flattening_the_letters() {
+        let mut doc = Document::default(); // what an SRT becomes: 1920×1080, Arial 48
+        assert!(fit_plain_script(&mut doc, (1920, 804)));
+        assert_eq!(play_res(&doc), Some((1920, 804)));
+        let styles = styles_of(&doc);
+        let default = styles.iter().find(|s| s.name == "Default").expect("Default style");
+        assert_eq!(default.fontsize, 35.73, "scaled with the height: 48 × 804 / 1080");
+        assert_eq!(default.scale_x, 100.0, "no horizontal stretch: letters keep their shape");
+        assert_eq!(default.margin_l, 20, "the horizontal margins keep their size, the width did not change");
+        assert!(!fit_plain_script(&mut doc, (1920, 804)), "already fitted");
+        // A vertical video gets the same treatment.
+        let mut vertical = Document::default();
+        assert!(fit_plain_script(&mut vertical, (1080, 1920)));
+        assert_eq!(play_res(&vertical), Some((1080, 1920)));
+        assert_eq!(styles_of(&vertical)[0].scale_x, 100.0);
+    }
+
+    #[test]
+    fn stretch_scales_sizes_with_height_and_margins_per_axis() {
+        let out = resample_style(&style(), &opts((1280, 720), (1920, 1080)));
+        assert_eq!(out.fontsize, 60.0);
+        assert_eq!((out.spacing, out.outline, out.shadow), (1.5, 3.0, 1.5));
+        assert_eq!((out.margin_l, out.margin_r, out.margin_v), (30, 45, 30));
+        assert_eq!(out.scale_x, 100.0, "mismo aspecto: sin cambio de ScaleX");
+    }
+
+    #[test]
+    fn stretch_changes_scale_x_when_the_aspect_changes() {
+        // 4:3 (640×480) → 16:9 (1280×720): sx = 2, sy = 1.5 → ScaleX × 1.3333.
+        let out = resample_style(&style(), &opts((640, 480), (1280, 720)));
+        assert_eq!(out.fontsize, 60.0);
+        assert_eq!(out.scale_x, 133.33);
+        assert_eq!((out.margin_l, out.margin_r, out.margin_v), (40, 60, 30));
+    }
+
+    #[test]
+    fn symmetrical_keeps_the_letter_proportions() {
+        let mut o = opts((640, 480), (1280, 720));
+        o.aspect = AspectMode::Symmetrical;
+        let out = resample_style(&style(), &o);
+        assert_eq!((out.fontsize, out.scale_x), (60.0, 100.0));
+        assert_eq!(out.margin_l, 40, "la posición horizontal sí usa el ancho");
+    }
+
+    #[test]
+    fn keep_aspect_add_bars_centers_the_content() {
+        // 4:3 → 16:9 with bars: s = min(2, 1.5) = 1.5; the content is 960 wide: bars of 160 on each side.
+        let mut o = opts((640, 480), (1280, 720));
+        o.aspect = AspectMode::KeepAspectAddBars;
+        let out = resample_style(&style(), &o);
+        assert_eq!((out.fontsize, out.scale_x), (60.0, 100.0));
+        assert_eq!((out.margin_l, out.margin_r, out.margin_v), (190, 205, 30));
+        let (text, n) = resample_text(r"{\pos(320,240)}x", &Xform::new(&o));
+        assert_eq!((text.as_str(), n), (r"{\pos(640,360)}x", 1), "el centro sigue en el centro");
+    }
+
+    #[test]
+    fn keep_aspect_crop_scales_up_and_offsets_negatively() {
+        // 16:9 → 4:3 cropping: s = max(0.5, 0.6667) = 0.6667; the content is 853 wide: the excess is cut off at the sides.
+        let mut o = opts((1280, 720), (640, 480));
+        o.aspect = AspectMode::KeepAspectCrop;
+        let k = Xform::new(&o);
+        assert!((k.kx - 480.0 / 720.0).abs() < 1e-6);
+        assert!(k.ox < 0.0 && k.oy.abs() < 1e-3);
+        let (text, _) = resample_text(r"{\pos(640,360)}x", &k);
+        assert_eq!(text, r"{\pos(320,240)}x", "el centro sigue en el centro");
+    }
+
+    #[test]
+    fn tags_scale_inside_and_outside_transforms() {
+        let k = Xform::new(&opts((1280, 720), (1920, 1080)));
+        let (text, n) = resample_text(r"{\an8\pos(100,200)\fs40\bord2\shad1\blur3\fsp1\t(0,500,\fs80\bord4)\move(0,0,10,20,100,200)\org(10,10)}Hola", &k);
+        assert_eq!(text, r"{\an8\pos(150,300)\fs60\bord3\shad1.5\blur3\fsp1.5\t(0,500,\fs120\bord6)\move(0,0,15,30,100,200)\org(15,15)}Hola");
+        assert_eq!(n, 9);
+    }
+
+    #[test]
+    fn clips_rectangular_and_vectorial_scale() {
+        let k = Xform::new(&opts((1280, 720), (1920, 1080)));
+        let (rect, _) = resample_text(r"{\clip(0,0,640,360)}x", &k);
+        assert_eq!(rect, r"{\clip(0,0,960,540)}x");
+        let (vector, _) = resample_text(r"{\iclip(m 0 0 l 100 0 100 100 0 100)}x", &k);
+        assert_eq!(vector, r"{\iclip(m 0 0 l 150 0 150 150 0 150)}x");
+        let (with_scale, _) = resample_text(r"{\clip(2,m 10 20 l 30 40)}x", &k);
+        assert_eq!(with_scale, r"{\clip(2,m 15 30 l 45 60)}x");
+    }
+
+    #[test]
+    fn drawings_scale_without_offset() {
+        let mut o = opts((640, 480), (1280, 720));
+        o.aspect = AspectMode::KeepAspectAddBars;
+        let (text, _) = resample_text(r"{\p1\pos(0,0)}m 0 0 l 100 0 100 50{\p0}", &Xform::new(&o));
+        assert_eq!(text, r"{\p1\pos(160,0)}m 0 0 l 150 0 150 75{\p0}");
+    }
+
+    #[test]
+    fn untouched_tags_and_plain_text_stay_byte_for_byte() {
+        let k = Xform::new(&opts((1280, 720), (1920, 1080)));
+        for text in ["Sin etiquetas", r"{\i1\b1\1c&H00ff00&}Color", r"{\fad(200,200)\blur2}x", r"{\k20}ka{\k30}ra"] {
+            let (out, scaled) = resample_text(text, &k);
+            assert_eq!(out, text);
+            assert_eq!(scaled, 0);
+        }
+        // With \fs in a block, the rest of the block does not change format either.
+        let (out, _) = resample_text(r"{\1c&H00ff00&\fs40}x", &k);
+        assert_eq!(out, r"{\1c&H00ff00&\fs60}x");
+    }
+
+    #[test]
+    fn borders_are_optional() {
+        let mut o = opts((1280, 720), (1920, 1080));
+        o.scale_borders = false;
+        let out = resample_style(&style(), &o);
+        assert_eq!((out.outline, out.shadow, out.fontsize), (2.0, 1.0, 60.0));
+        let (text, _) = resample_text(r"{\bord2\fs40}x", &Xform::new(&o));
+        assert_eq!(text, r"{\bord2\fs60}x");
+    }
+
+    #[test]
+    fn the_document_is_resampled_as_a_whole() {
+        let mut doc = doc_720(r"{\pos(640,360)\fs40}Hola");
+        let report = resample_document(&mut doc, &opts((1280, 720), (1920, 1080)));
+        assert_eq!(play_res(&doc), Some((1920, 1080)));
+        assert_eq!(report.styles_changed, 1);
+        assert_eq!(report.lines_changed, 1);
+        assert_eq!(doc.lines[0].text, r"{\pos(960,540)\fs60}Hola");
+        assert_eq!((doc.lines[0].margin_l.as_str(), doc.lines[0].margin_r.as_str(), doc.lines[0].margin_v.as_str()), ("15", "0", "60"), "un 0 (usar el del estilo) se queda en 0");
+        let sizes: Vec<f32> = styles_of(&doc).iter().map(|s| s.fontsize).collect();
+        assert_eq!(sizes, [60.0]);
+        assert!(doc.revision > 0);
+    }
+
+    #[test]
+    fn layout_res_is_updated_only_when_it_exists() {
+        let mut doc = doc_720("x");
+        resample_document(&mut doc, &opts((1280, 720), (1920, 1080)));
+        let info = &doc.sections[0].lines;
+        assert!(!info.iter().any(|l| l.starts_with("LayoutRes")));
+        doc.sections[0].lines.push("LayoutResX: 1280".into());
+        doc.sections[0].lines.push("LayoutResY: 720".into());
+        resample_document(&mut doc, &opts((1920, 1080), (3840, 2160)));
+        assert!(doc.sections[0].lines.contains(&"LayoutResX: 3840".to_owned()));
+        assert!(doc.sections[0].lines.contains(&"PlayResY: 2160".to_owned()));
+    }
+
+    #[test]
+    fn rescale_tags_can_be_disabled() {
+        let mut doc = doc_720(r"{\pos(640,360)}Hola");
+        let mut o = opts((1280, 720), (1920, 1080));
+        o.rescale_tags = false;
+        resample_document(&mut doc, &o);
+        assert_eq!(doc.lines[0].text, r"{\pos(640,360)}Hola");
+    }
+
+    #[test]
+    fn going_there_and_back_is_equivalent_within_a_pixel() {
+        let mut doc = doc_720(r"{\an5\pos(333,222)\fs37\bord2\t(0,100,\fs50)}Hola");
+        resample_document(&mut doc, &opts((1280, 720), (1920, 1080)));
+        resample_document(&mut doc, &opts((1920, 1080), (1280, 720)));
+        let s = &styles_of(&doc)[0];
+        assert!((s.fontsize - 40.0).abs() <= 1.0 && (s.margin_l - 20).abs() <= 1 && (s.margin_v - 20).abs() <= 1);
+        let line = parse(&doc.lines[0].text);
+        match line.get(crate::asstags::TagKind::Pos) {
+            Some(Tag::Pos(x, y)) => assert!((x - 333.0).abs() <= 1.0 && (y - 222.0).abs() <= 1.0, "{x},{y}"),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(play_res(&doc), Some((1280, 720)));
+    }
+
+    #[test]
+    fn identity_changes_nothing() {
+        let mut doc = doc_720(r"{\pos(640,360)\fs40}Hola");
+        let before = doc.lines[0].text.clone();
+        let report = resample_document(&mut doc, &opts((1280, 720), (1280, 720)));
+        assert_eq!(doc.lines[0].text, before);
+        assert_eq!((report.styles_changed, report.lines_changed), (0, 0));
+    }
+}

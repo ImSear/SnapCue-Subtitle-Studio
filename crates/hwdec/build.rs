@@ -12,9 +12,12 @@ const FFMPEG_LIBS: [&str; 4] = ["avcodec", "avformat", "avutil", "swscale"];
 
 fn main() {
     println!("cargo::rustc-check-cfg=cfg(no_hwdec)");
+    println!("cargo::rustc-check-cfg=cfg(has_swr)");
+    println!("cargo:rerun-if-changed=csrc/speech.c");
     println!("cargo:rerun-if-env-changed=SNAPCUE_FFMPEG_DIR");
     println!("cargo:rerun-if-changed=csrc/hwdec.h");
     println!("cargo:rerun-if-changed=csrc/hwdec.c");
+    println!("cargo:rerun-if-changed=csrc/bitmap.c");
 
     let ffmpeg = match env::var_os("SNAPCUE_FFMPEG_DIR").map(PathBuf::from) {
         Some(dir) if is_ffmpeg_dir(&dir) => dir,
@@ -28,15 +31,29 @@ fn main() {
     let lib = ffmpeg.join("lib");
     let bin = ffmpeg.join("bin");
 
+    if include.join("libswresample/swresample.h").is_file() && lib.join("swresample.lib").is_file()
+        && fs::read_dir(&bin).into_iter().flatten().flatten().any(|f| {
+            let n = f.file_name();
+            let name = n.to_string_lossy();
+            name.starts_with("swresample-") && name.ends_with(".dll")
+        }) {
+        cc::Build::new().file("csrc/speech.c").include(&include).compile("snapcue_speech_c");
+        println!("cargo:rustc-cfg=has_swr");
+        println!("cargo:rustc-link-lib=swresample");
+    }
     cc::Build::new()
         .file("csrc/hwdec.c")
+        .file("csrc/bitmap.c")
         .include(&include)
-        .compile("searsub_hwdec_c");
+        .compile("snapcue_hwdec_c");
 
     println!("cargo:rustc-link-search=native={}", lib.display());
     for name in FFMPEG_LIBS {
         println!("cargo:rustc-link-lib={name}");
     }
+    // Shared slots (zero copy): DXGI for the adapter lookup and the interface IDs.
+    println!("cargo:rustc-link-lib=dxgi");
+    println!("cargo:rustc-link-lib=dxguid");
     println!("cargo:rustc-env=SNAPCUE_HWDEC_FFMPEG_BIN={}", bin.display());
 
     copy_runtime_dlls(&bin);

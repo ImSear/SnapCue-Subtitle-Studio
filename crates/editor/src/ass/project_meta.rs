@@ -23,7 +23,7 @@
 //! - An inherited section from another program is READ to recover the video and active line
 //!   when the project's own section lacks them. It is never rewritten.
 
-use searsub_contracts::{AssSection, Document};
+use snapcue_contracts::{AssSection, Document};
 use std::path::{Component, Path, PathBuf};
 
 /// The project's own section for video, audio and app state.

@@ -29,10 +29,13 @@ mod ffms;
 mod hdr;
 pub mod pcm;
 mod resample;
+#[cfg(test)]
+mod reference;
 mod timecodes;
+mod yuv;
 
 pub use analysis::{spectrogram, spectrum_column, waveform_peaks};
-pub use searsub_contracts::WaveformPeaks;
+pub use snapcue_contracts::WaveformPeaks;
 pub use cache::FrameCache;
 pub use ffms::{indexing_percent, FfmsMediaService, AUDIO_RAM_LIMIT_BYTES, DEFAULT_FRAME_CACHE_BYTES};
 pub use ffi::discover_dll;

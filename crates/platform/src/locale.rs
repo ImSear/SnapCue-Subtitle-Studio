@@ -13,3 +13,11 @@ pub fn ui_language() -> Option<String> {
     Some(String::from_utf16_lossy(&buffer[..(written as usize - 1)]))
 }
 
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_system_reports_a_locale_name() {
+        let name = super::ui_language().expect("locale name");
+        assert!(name.len() >= 2, "{name}");
+    }
+}

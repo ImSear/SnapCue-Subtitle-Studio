@@ -77,3 +77,64 @@ pub(crate) fn decode(
     (text, confidence)
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn chars() -> Vec<String> {
+        ["blank", "a", "b", "c", " "].iter().map(|s| s.to_string()).collect()
+    }
+
+    fn step(classes: usize, index: usize, high: f32) -> Vec<f32> {
+        let mut row = vec![(1.0 - high) / (classes as f32 - 1.0); classes];
+        row[index] = high;
+        row
+    }
+
+    #[test]
+    fn decode_collapses_duplicates_and_blank() {
+        let chars = chars();
+        let classes = chars.len();
+        let mut logits = Vec::new();
+        // a, a, blank, b, b, b, a → "aba"
+        for index in [1usize, 1, 0, 2, 2, 2, 1] {
+            logits.extend(step(classes, index, 0.8));
+        }
+        let (text, confidence) = decode(&logits, 7, classes, &chars);
+        assert_eq!(text, "aba");
+        assert!((confidence - 0.8).abs() < 1e-5);
+    }
+
+    #[test]
+    fn decode_empty_when_only_blank() {
+        let chars = chars();
+        let classes = chars.len();
+        let logits: Vec<f32> = step(classes, 0, 0.9).repeat(4);
+        let (text, confidence) = decode(&logits, 4, classes, &chars);
+        assert!(text.is_empty());
+        assert_eq!(confidence, 0.0);
+    }
+
+    #[test]
+    fn crop_tensor_has_zero_padded_width() {
+        // Crop 100x20 → ratio 5 (< 320/48 = 6.67), target width
+        // int(48 * 6.67) = 320, with content in the first 240 px.
+        let image = ColorImage::from_rgb8(100, 20, vec![255; 100 * 20 * 3]).unwrap();
+        let (tensor, width) = preprocess_crop(&image, 0, 0, 100, 20).unwrap();
+        assert_eq!(width, 320);
+        assert_eq!(tensor.len(), 3 * 48 * 320);
+        let plane = 48 * 320;
+        // Top-right corner: zero padding.
+        assert_eq!(tensor[plane - 1], 0.0);
+        // Content normalized to +1 (pure white).
+        assert!((tensor[0] - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn wide_crop_grows_target_width() {
+        let image = ColorImage::from_rgb8(200, 10, vec![128; 200 * 10 * 3]).unwrap();
+        let (tensor, width) = preprocess_crop(&image, 0, 0, 200, 10).unwrap();
+        assert_eq!(width, (48.0 * 20.0) as u32);
+        assert_eq!(tensor.len(), 3 * 48 * width as usize);
+    }
+}

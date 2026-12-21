@@ -1,7 +1,7 @@
 use super::selection::GridSelection;
 use super::split::split_ass_text;
 use crate::LineSort;
-use searsub_contracts::{Document, Result, SubtitleLine, Time, error, t, tf};
+use snapcue_contracts::{Document, Result, SubtitleLine, Time, error, t, tf};
 use std::collections::BTreeSet;
 
 /// Text, style, actor and effect written by paste-over. Times and the other fields stay.
@@ -27,27 +27,66 @@ pub struct EditCommand {
     pub typing: Option<u64>,
 }
 
-#[derive(Debug, Default)]
+/// A history step owns only the state on the other side of the edit. Swapping it with the
+/// current state works in both directions and never duplicates a document on undo or redo.
+#[derive(Debug)]
+enum Change {
+    Document(Box<Document>),
+    // The index is stable: any intervening structural edit is undone before reaching this step.
+    Text { index: usize, text: String, revision: u64 },
+}
+
+#[derive(Debug)]
+struct HistoryEntry {
+    description: String,
+    change: Change,
+    commit: u64,
+    sel_before: Option<GridSelection>,
+    sel_after: Option<GridSelection>,
+    typing: Option<u64>,
+}
+
+impl HistoryEntry {
+    fn swap(&mut self, doc: &mut Document) {
+        self.typing = None;
+        match &mut self.change {
+            Change::Document(other) => std::mem::swap(doc, other),
+            Change::Text { index, text, revision } => {
+                std::mem::swap(&mut doc.lines[*index].text, text);
+                std::mem::swap(&mut doc.revision, revision);
+            }
+        }
+    }
+}
+
+#[derive(Debug)]
 pub struct EditorSession {
     doc: Document,
-    undo: Vec<EditCommand>,
-    redo: Vec<EditCommand>,
+    undo: Vec<HistoryEntry>,
+    redo: Vec<HistoryEntry>,
     next_id: u64,
     saved_commit: Option<u64>,
     next_commit: u64,
     current_commit: u64,
 }
 
+impl Default for EditorSession {
+    fn default() -> Self {
+        Self::new(Document::default())
+    }
+}
+
 impl EditorSession {
     pub fn new(doc: Document) -> Self {
         let next = doc.lines.iter().map(|l| l.id + 1).max().unwrap_or(1);
+        let next_commit = doc.revision.wrapping_add(1).max(1);
         Self {
             doc,
             undo: Vec::new(),
             redo: Vec::new(),
             next_id: next,
             saved_commit: None,
-            next_commit: 1,
+            next_commit,
             current_commit: 0,
         }
     }
@@ -58,6 +97,7 @@ impl EditorSession {
         Some(self.current_commit) != self.saved_commit
     }
     pub fn mark_saved(&mut self) {
+        self.end_typing();
         self.saved_commit = Some(self.current_commit);
     }
     pub fn can_undo(&self) -> bool { !self.undo.is_empty() }
@@ -85,36 +125,44 @@ impl EditorSession {
         self.undo.last().and_then(|cmd| cmd.sel_after.clone())
     }
 
-    fn commit(&mut self, description: impl Into<String>, mut next: Document) {
-        let commit = self.next_commit;
-        self.next_commit += 1;
-        self.current_commit = commit;
-        next.revision = commit;
-        let cmd = EditCommand {
+    /// The document just left by undo or redo, for reconciling selections. A text-only
+    /// change cannot add, remove or reorder lines and needs no reconciliation.
+    pub fn previous_layout(&self, redo: bool) -> Option<&Document> {
+        let entry = if redo { self.undo.last() } else { self.redo.last() }?;
+        match &entry.change {
+            Change::Document(doc) => Some(doc),
+            Change::Text { .. } => None,
+        }
+    }
+
+    fn advance_revision(&mut self) {
+        self.current_commit = self.next_commit;
+        self.doc.revision = self.current_commit;
+        self.next_commit = self.next_commit.wrapping_add(1).max(1);
+    }
+
+    fn record(&mut self, description: impl Into<String>, change: Change) {
+        self.advance_revision();
+        self.undo.push(HistoryEntry {
             description: description.into(),
-            before: self.doc.clone(),
-            after: next.clone(),
-            commit,
+            change,
+            commit: self.current_commit,
             sel_before: None,
             sel_after: None,
             typing: None,
-        };
-        self.doc = next;
-        self.undo.push(cmd);
+        });
         self.redo.clear();
     }
+
+    fn commit(&mut self, description: impl Into<String>, next: Document) {
+        let previous = std::mem::replace(&mut self.doc, next);
+        self.record(description, Change::Document(Box::new(previous)));
+    }
+
     pub fn undo(&mut self) -> bool {
-        if let Some(cmd) = self.undo.pop() {
-            self.redo.push(EditCommand {
-                description: cmd.description.clone(),
-                before: self.doc.clone(),
-                after: cmd.after.clone(),
-                commit: cmd.commit,
-                sel_before: cmd.sel_before.clone(),
-                sel_after: cmd.sel_after.clone(),
-                typing: None,
-            });
-            self.doc = cmd.before;
+        if let Some(mut cmd) = self.undo.pop() {
+            cmd.swap(&mut self.doc);
+            self.redo.push(cmd);
             self.current_commit = self.undo.last().map(|c| c.commit).unwrap_or(0);
             self.end_typing();
             true
@@ -123,18 +171,10 @@ impl EditorSession {
         }
     }
     pub fn redo(&mut self) -> bool {
-        if let Some(cmd) = self.redo.pop() {
-            self.undo.push(EditCommand {
-                description: cmd.description.clone(),
-                before: self.doc.clone(),
-                after: cmd.after.clone(),
-                commit: cmd.commit,
-                sel_before: cmd.sel_before.clone(),
-                sel_after: cmd.sel_after.clone(),
-                typing: None,
-            });
-            self.doc = cmd.after;
+        if let Some(mut cmd) = self.redo.pop() {
+            cmd.swap(&mut self.doc);
             self.current_commit = cmd.commit;
+            self.undo.push(cmd);
             true
         } else {
             false
@@ -239,10 +279,10 @@ impl EditorSession {
         removed
     }
     pub fn update_text(&mut self, id: u64, text: String) -> Result<()> {
-        let mut next = self.doc.clone();
-        let line = next.lines.iter_mut().find(|l| l.id == id).ok_or_else(|| error(t!("Linea no encontrada")))?;
-        line.text = text;
-        self.commit(tf!("Editar texto {id}", id = id), next);
+        let index = self.doc.lines.iter().position(|l| l.id == id).ok_or_else(|| error(t!("Linea no encontrada")))?;
+        let previous = std::mem::replace(&mut self.doc.lines[index].text, text);
+        let change = Change::Text { index, text: previous, revision: self.doc.revision };
+        self.record(tf!("Editar texto {id}", id = id), change);
         Ok(())
     }
     /// `true` if there is anything to undo or redo.
@@ -260,7 +300,7 @@ impl EditorSession {
         let changed = change(&mut self.doc);
         if changed {
             self.doc.revision = self.next_commit;
-            self.next_commit += 1;
+            self.next_commit = self.next_commit.wrapping_add(1).max(1);
         }
         changed
     }
@@ -269,35 +309,38 @@ impl EditorSession {
     /// undo step (`end_typing`, or any other edit, closes it): nothing typed is ever pending, and Ctrl+Z still undoes a
     /// whole stretch of typing at once.
     pub fn update_text_typing(&mut self, id: u64, text: String) -> Result<()> {
-        let continuing = self.redo.is_empty()
-            && self.undo.last().is_some_and(|cmd| cmd.typing == Some(id) && cmd.commit == self.current_commit);
-        if !continuing {
+        let continuing = self.undo.last().and_then(|cmd| match cmd.change {
+            Change::Text { index, .. } if cmd.typing == Some(id) && cmd.commit == self.current_commit => Some(index),
+            _ => None,
+        });
+        let Some(index) = continuing else {
             self.update_text(id, text)?;
             if let Some(last) = self.undo.last_mut() {
                 last.typing = Some(id);
             }
             return Ok(());
-        }
-        let mut next = self.doc.clone();
-        let line = next.lines.iter_mut().find(|l| l.id == id).ok_or_else(|| error(t!("Linea no encontrada")))?;
-        line.text = text;
-        // A new revision number for every change: the caches keyed by it must notice the new text.
-        let commit = self.next_commit;
-        self.next_commit += 1;
-        self.current_commit = commit;
-        next.revision = commit;
+        };
+        self.doc.lines[index].text = text;
+        self.advance_revision();
         if let Some(last) = self.undo.last_mut() {
-            last.after = next.clone();
-            last.commit = commit;
+            last.commit = self.current_commit;
             last.sel_after = None;
         }
-        self.doc = next;
         Ok(())
     }
     /// Closes the typing step: the next typing starts a new undo step.
     pub fn end_typing(&mut self) {
         if let Some(last) = self.undo.last_mut() {
-            last.typing = None;
+            // Local undo may already have restored the original text while the box was
+            // focused. Do not leave a no-op undo step or a spurious unsaved-changes flag.
+            if last.typing.take().is_some()
+                && let Change::Text { index, text, revision } = &last.change
+                && self.doc.lines[*index].text == *text
+            {
+                self.doc.revision = *revision;
+                self.undo.pop();
+                self.current_commit = self.undo.last().map_or(0, |entry| entry.commit);
+            }
         }
     }
     /// Changes the text of several lines in a single undo operation.
@@ -399,7 +442,7 @@ impl EditorSession {
     pub fn sort_lines_by(&mut self, key: LineSort, descending: bool) {
         let mut next = self.doc.clone();
         next.lines.sort_by(|a, b| crate::compare_lines(a, b, key, descending));
-        self.commit(tf!("Ordenar por {key}", key = searsub_contracts::i18n::tr(key.label())), next);
+        self.commit(tf!("Ordenar por {key}", key = snapcue_contracts::i18n::tr(key.label())), next);
     }
 
     /// Reorders the lines according to the list of identifiers (those not listed
@@ -825,7 +868,7 @@ fn set_script_resolution(doc: &mut Document, target_x: u32, target_y: u32) {
         .unwrap_or_else(|| {
             doc.sections.insert(
                 0,
-                searsub_contracts::AssSection {
+                snapcue_contracts::AssSection {
                     name: "Script Info".to_owned(),
                     lines: vec!["ScriptType: v4.00+".to_owned()],
                 },

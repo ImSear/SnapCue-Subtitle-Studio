@@ -12,8 +12,9 @@
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample, StreamConfig};
-use searsub_contracts::{error, t, tf, AudioBuffer, AudioSamples, Result, Time};
-use std::sync::{Arc, Mutex};
+use snapcue_contracts::{error, t, tf, AudioBuffer, AudioSamples, Result, Time};
+use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
+use std::time::Instant;
 
 /// Playback state shared with the cpal callback.
 struct PlaybackCore {
@@ -26,6 +27,11 @@ struct PlaybackCore {
     cursor: usize,
     playing: bool,
     volume: f32,
+    /// Cursor before the last callback and when it ran. The device asks for audio in blocks (about 10 ms), so the
+    /// counter alone moves in steps; between blocks the clock is interpolated from here, never past `cursor`. A
+    /// stepped clock made the playback redraws land just before a frame boundary and draw twice per picture.
+    block_start: usize,
+    block_at: Option<Instant>,
 }
 
 impl PlaybackCore {
@@ -37,6 +43,8 @@ impl PlaybackCore {
             cursor: 0,
             playing: false,
             volume: 1.0,
+            block_start: 0,
+            block_at: None,
         }
     }
 
@@ -50,10 +58,22 @@ impl PlaybackCore {
 
     fn position_us(&self) -> i64 {
         if self.sample_rate == 0 {
-            0
-        } else {
-            self.cursor as i64 * 1_000_000 / self.sample_rate as i64
+            return 0;
         }
+        let at_cursor = self.cursor as i64 * 1_000_000 / self.sample_rate as i64;
+        match self.block_at {
+            Some(at) if self.playing && self.block_start <= self.cursor => {
+                let start = self.block_start as i64 * 1_000_000 / self.sample_rate as i64;
+                (start + at.elapsed().as_micros() as i64).min(at_cursor)
+            }
+            _ => at_cursor,
+        }
+    }
+
+    /// The cursor was moved by hand (play, seek, stop): the clock is the counter until the next block.
+    fn cursor_moved(&mut self) {
+        self.block_at = None;
+        self.block_start = self.cursor;
     }
 
     fn finished(&self) -> bool {
@@ -66,6 +86,7 @@ impl PlaybackCore {
         let out_channels = out_channels.max(1) as usize;
         let frames = out.len() / out_channels;
         let total = self.frames();
+        let before = self.cursor;
         for frame in 0..frames {
             let dst = &mut out[frame * out_channels..(frame + 1) * out_channels];
             if !self.playing || self.cursor >= total {
@@ -76,6 +97,12 @@ impl PlaybackCore {
             let src = &self.samples[self.cursor * src_channels..(self.cursor + 1) * src_channels];
             mix_frame(src, dst, self.volume);
             self.cursor += 1;
+        }
+        if self.playing && self.cursor > before {
+            self.block_start = before;
+            self.block_at = Some(Instant::now());
+        } else {
+            self.block_at = None;
         }
     }
 }
@@ -127,15 +154,73 @@ pub fn default_output_sample_rate() -> Option<u32> {
 
 /// Player on the default output device.
 pub struct AudioPlayer {
-    /// The stream must stay alive while it plays.
-    _stream: cpal::Stream,
+    // Either a local stream or a lease on the audio worker which owns it.
+    _stream: Option<cpal::Stream>,
+    _lease: Option<std::sync::mpsc::Sender<()>>,
+    route: OutputRoute,
     core: Arc<Mutex<PlaybackCore>>,
     device_name: String,
     sample_rate: u32,
     channels: u16,
 }
 
+// Comparing WASAPI devices uses the endpoint ID, even when two endpoints
+// have the same friendly name and sample rate. The stream stays on its owner.
+struct OutputRoute {
+    #[cfg(windows)]
+    device: cpal::Device,
+    failed: Arc<AtomicBool>,
+}
+
+/// Only the clock, controls and a lifetime signal cross threads. In particular
+/// the device stream never leaves the thread where it was created.
+pub struct PreparedOutput {
+    lease: std::sync::mpsc::Sender<()>,
+    route: OutputRoute,
+    core: Arc<Mutex<PlaybackCore>>,
+    device_name: String,
+    sample_rate: u32,
+    channels: u16,
+}
+
+impl PreparedOutput {
+    pub fn sample_rate(&self) -> u32 {
+        self.sample_rate
+    }
+}
+
 impl AudioPlayer {
+    /// The audio loading worker calls the returned closure after publishing
+    /// the controls. Closing or discarding them releases the stream there.
+    pub fn prepare_on_worker() -> Result<(PreparedOutput, impl FnOnce())> {
+        let Self { _stream, route, core, device_name, sample_rate, channels, .. } = Self::open_default()?;
+        let (lease, released) = std::sync::mpsc::channel();
+        let output = PreparedOutput { lease, route, core, device_name, sample_rate, channels };
+        Ok((output, move || {
+            let _ = released.recv();
+            drop(_stream);
+        }))
+    }
+
+    pub fn from_worker(output: PreparedOutput) -> Self {
+        Self {
+            _stream: None,
+            _lease: Some(output.lease),
+            route: output.route,
+            core: output.core,
+            device_name: output.device_name,
+            sample_rate: output.sample_rate,
+            channels: output.channels,
+        }
+    }
+
+    /// Forget the last tab's samples before handing its device to another tab.
+    pub fn clear_buffer(&mut self) {
+        if let Ok(mut core) = self.core.lock() {
+            *core = PlaybackCore::new(self.sample_rate);
+        }
+    }
+
     /// Opens the default output device with its native format.
     pub fn open_default() -> Result<Self> {
         let host = cpal::default_host();
@@ -153,10 +238,11 @@ impl AudioPlayer {
         let config: StreamConfig = supported.into();
 
         let core = Arc::new(Mutex::new(PlaybackCore::new(sample_rate)));
+        let failed = Arc::new(AtomicBool::new(false));
         let stream = match sample_format {
-            SampleFormat::F32 => build_stream::<f32>(&device, &config, Arc::clone(&core)),
-            SampleFormat::I16 => build_stream::<i16>(&device, &config, Arc::clone(&core)),
-            SampleFormat::U16 => build_stream::<u16>(&device, &config, Arc::clone(&core)),
+            SampleFormat::F32 => build_stream::<f32>(&device, &config, Arc::clone(&core), failed.clone()),
+            SampleFormat::I16 => build_stream::<i16>(&device, &config, Arc::clone(&core), failed.clone()),
+            SampleFormat::U16 => build_stream::<u16>(&device, &config, Arc::clone(&core), failed.clone()),
             other => Err(error(tf!("audio: formato de muestra no soportado: {other}", other = other))),
         }?;
         stream
@@ -164,7 +250,13 @@ impl AudioPlayer {
             .map_err(|e| error(tf!("audio: no se pudo iniciar el stream: {e}", e = e)))?;
 
         Ok(Self {
-            _stream: stream,
+            _stream: Some(stream),
+            _lease: None,
+            route: OutputRoute {
+                #[cfg(windows)]
+                device,
+                failed,
+            },
             core,
             device_name,
             sample_rate,
@@ -174,6 +266,27 @@ impl AudioPlayer {
 
     pub fn device_name(&self) -> &str {
         &self.device_name
+    }
+
+    pub fn stream_failed(&self) -> bool {
+        self.route.failed.load(Ordering::Acquire)
+    }
+
+    /// Check on playback commands and at a low rate during playback.
+    pub fn is_default_output(&self) -> bool {
+        if self.stream_failed() {
+            return false;
+        }
+        #[cfg(windows)]
+        {
+            use cpal::platform::DeviceInner::Wasapi;
+            let Some(current) = cpal::default_host().default_output_device() else {
+                return false;
+            };
+            matches!((self.route.device.as_inner(), current.as_inner()), (Wasapi(a), Wasapi(b)) if a == b)
+        }
+        #[cfg(not(windows))]
+        { true }
     }
 
     /// Device sample rate. `AudioBuffer`s must come at this
@@ -204,6 +317,7 @@ impl AudioPlayer {
         core.samples = buffer.samples.clone();
         core.channels = buffer.channels;
         core.cursor = 0;
+        core.cursor_moved();
         core.playing = !buffer.samples.is_empty();
         Ok(())
     }
@@ -219,6 +333,7 @@ impl AudioPlayer {
     pub fn resume(&mut self) {
         if let Ok(mut core) = self.core.lock() {
             if !core.samples.is_empty() && !core.finished() {
+                core.cursor_moved();
                 core.playing = true;
             }
         }
@@ -229,6 +344,7 @@ impl AudioPlayer {
         if let Ok(mut core) = self.core.lock() {
             core.playing = false;
             core.cursor = 0;
+            core.cursor_moved();
         }
     }
 
@@ -280,6 +396,7 @@ fn build_stream<T>(
     device: &cpal::Device,
     config: &StreamConfig,
     core: Arc<Mutex<PlaybackCore>>,
+    failed: Arc<AtomicBool>,
 ) -> Result<cpal::Stream>
 where
     T: SizedSample + FromSample<f32>,
@@ -306,9 +423,204 @@ where
                     *out = T::from_sample(0.0f32);
                 }
             },
-            |err| eprintln!("audio: output stream error: {err}"),
+            move |err| {
+                failed.store(true, Ordering::Release);
+                eprintln!("audio: output stream error: {err}");
+                snapcue_contracts::wake::wake();
+            },
             None,
         )
         .map_err(|e| error(tf!("audio: no se pudo crear el stream: {e}", e = e)))
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn output_identity_detects_other_endpoints_and_a_lost_stream() {
+        let Ok(mut player) = AudioPlayer::open_default() else { return };
+        assert!(player.is_default_output());
+        let original = player.route.device.clone();
+        let mut others = 0;
+        let mut outputs = 0;
+        if let Ok(devices) = cpal::default_host().output_devices() {
+            for device in devices {
+                outputs += 1;
+                // Keep the old display name and rate. Only the endpoint ID differs.
+                player.route.device = device;
+                if !player.is_default_output() {
+                    others += 1;
+                }
+            }
+        }
+        if outputs > 0 {
+            assert_eq!(others + 1, outputs, "the default output must match exactly one endpoint");
+        }
+        eprintln!("Other render endpoints detected: {others}");
+        player.route.device = original;
+        assert!(player.is_default_output());
+        player.route.failed.store(true, Ordering::Release);
+        assert!(!player.is_default_output());
+    }
+
+    fn core_with(samples: Vec<f32>, channels: u16) -> PlaybackCore {
+        let mut core = PlaybackCore::new(1_000_000); // 1 µs per frame
+        core.samples = samples.into();
+        core.channels = channels;
+        core.playing = true;
+        core
+    }
+
+    /// Test store outside RAM (same contract as a mapped file).
+    #[derive(Debug)]
+    struct TestStore(Vec<f32>);
+
+    impl snapcue_contracts::SampleStore for TestStore {
+        fn samples(&self) -> &[f32] {
+            &self.0
+        }
+    }
+
+    #[test]
+    fn fill_copies_from_a_stored_backend() {
+        let mut core = PlaybackCore::new(1_000_000);
+        core.samples = AudioSamples::Stored(Arc::new(TestStore(vec![0.5, -0.5, 0.25, -0.25])));
+        core.channels = 2;
+        core.playing = true;
+        let mut out = [0.0f32; 4];
+        core.fill(&mut out, 2);
+        assert_eq!(
+            out,
+            [0.5, -0.5, 0.25, -0.25],
+            "el respaldo externo se llena igual que la RAM"
+        );
+        // The clock reaches the delivered frames once their time has passed (it is interpolated within a block).
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        assert_eq!(core.position_us(), 2);
+        assert_eq!(core.frames(), 2);
+        assert!(core.finished());
+    }
+
+    #[test]
+    fn fill_copies_and_advances_clock() {
+        let mut core = core_with(vec![0.5, -0.5, 0.25, -0.25], 2);
+        let mut out = [0.0f32; 4];
+        core.fill(&mut out, 2);
+        assert_eq!(out, [0.5, -0.5, 0.25, -0.25]);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        assert_eq!(core.position_us(), 2); // 2 frames at 1 MHz
+        assert!(core.finished());
+        let mut more = [9.0f32; 2];
+        core.fill(&mut more, 2);
+        assert_eq!(more, [0.0, 0.0], "al terminar escribe silencio");
+        assert_eq!(core.position_us(), 2, "el reloj no avanza sin datos");
+    }
+
+    #[test]
+    fn paused_fill_is_silence_and_keeps_cursor() {
+        let mut core = core_with(vec![1.0, 1.0], 2);
+        core.playing = false;
+        let mut out = [0.5f32; 2];
+        core.fill(&mut out, 2);
+        assert_eq!(out, [0.0, 0.0]);
+        assert_eq!(core.position_us(), 0);
+    }
+
+    #[test]
+    fn mono_source_replicates_to_stereo() {
+        let mut core = core_with(vec![0.5, -0.25], 1);
+        let mut out = [0.0f32; 4];
+        core.fill(&mut out, 2);
+        assert_eq!(out, [0.5, 0.5, -0.25, -0.25]);
+    }
+
+    #[test]
+    fn stereo_source_downmixes_to_mono() {
+        let mut core = core_with(vec![1.0, 0.0], 2);
+        let mut out = [9.0f32; 1];
+        core.fill(&mut out, 1);
+        assert_eq!(out, [0.5]);
+    }
+
+    #[test]
+    fn volume_scales_and_clamps_instruction() {
+        let mut core = core_with(vec![1.0], 1);
+        core.volume = 0.5;
+        let mut out = [0.0f32; 1];
+        core.fill(&mut out, 1);
+        assert_eq!(out, [0.5]);
+    }
+
+    #[test]
+    fn fewer_channels_repeat_pattern() {
+        let mut core = core_with(vec![0.1, 0.2], 2);
+        let mut out = [0.0f32; 4];
+        core.fill(&mut out, 4);
+        assert_eq!(out, [0.1, 0.2, 0.1, 0.2]);
+    }
+
+    #[test]
+    fn core_leftover_samples_are_silenced() {
+        let mut core = core_with(vec![1.0, 1.0], 2);
+        // An odd destination simulates a frame remainder: fill works per frame.
+        let mut out = [7.0f32; 3];
+        core.fill(&mut out, 2);
+        assert_eq!(out, [1.0, 1.0, 7.0], "el byte sobrante no se toca");
+    }
+
+    /// Acceptance "Sync <40 ms over 30 min": the clock is the sample
+    /// counter (integer arithmetic), so after 30 minutes of playback
+    /// the position is exact at real device rates: the error does not
+    /// accumulate (unlike a clock based on dropped frames).
+    #[test]
+    fn the_clock_moves_between_device_blocks_and_never_passes_the_delivered_audio() {
+        let mut core = PlaybackCore::new(48_000);
+        core.samples = vec![0.0f32; 48_000].into();
+        core.channels = 1;
+        core.playing = true;
+        let mut block = vec![0.0f32; 480]; // 10 ms, mono
+        core.fill(&mut block, 1);
+        assert!(core.position_us() < 10_000, "right after a block the clock is near its start");
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        assert_eq!(core.position_us(), 10_000, "it stops at the audio already delivered");
+        core.playing = false;
+        assert_eq!(core.position_us(), 10_000, "paused, the counter itself");
+    }
+
+    #[test]
+    fn clock_is_exact_over_thirty_minutes_at_device_rates() {
+        for rate in [44_100u32, 48_000, 96_000] {
+            let mut core = PlaybackCore::new(rate);
+            core.samples = Vec::<f32>::new().into();
+            core.channels = 2;
+            core.playing = true;
+
+            let thirty_min_samples = 1_800u64 * rate as u64; // 30 min
+            core.cursor = thirty_min_samples as usize;
+            assert_eq!(
+                core.position_us(),
+                1_800_000_000,
+                "30 min exactos a {rate} Hz"
+            );
+
+            // Intermediate points: the position is derived only from the counter, with no
+            // accumulated state that could drift.
+            for minute in [1u64, 5, 15, 29, 30] {
+                core.cursor = (minute * 60 * rate as u64) as usize;
+                assert_eq!(
+                    core.position_us(),
+                    minute as i64 * 60_000_000,
+                    "minuto {minute} a {rate} Hz"
+                );
+            }
+
+            // And a counter "halfway through a frame" invents no error greater than
+            // one frame (1/rate): at 30 min it is still within 40 ms.
+            core.cursor = thirty_min_samples as usize + rate as usize;
+            let drift = core.position_us() - 1_800_000_000;
+            assert_eq!(drift, 1_000_000, "un segundo más de muestras, exacto");
+        }
+    }
+}

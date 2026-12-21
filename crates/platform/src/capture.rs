@@ -5,7 +5,7 @@
 //! is requested top-down (negative height) so that row 0 is the
 //! top row, matching video frames.
 
-use searsub_contracts::{error, t, tf, Result, Time, VideoFrame};
+use snapcue_contracts::{error, t, tf, Result, Time, VideoFrame};
 use windows::Win32::{
     Graphics::Gdi::{
         BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC,

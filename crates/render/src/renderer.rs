@@ -15,7 +15,7 @@ use crate::ffi::{
     ASS_FONTPROVIDER_AUTODETECT, ASS_FONTPROVIDER_CORETEXT, ASS_FONTPROVIDER_DIRECTWRITE,
     ASS_FONTPROVIDER_FONTCONFIG,
 };
-use searsub_contracts::{error, t, tf, Overlay, OverlayImage, Result, SubtitleRenderer, Time, VideoFrame};
+use snapcue_contracts::{error, t, tf, Overlay, OverlayImage, Result, SubtitleRenderer, Time, VideoFrame};
 use std::{
     ffi::{c_char, c_int, CString},
     path::{Path, PathBuf},
@@ -91,7 +91,7 @@ impl LibassRenderer {
     pub fn new() -> Result<Self> {
         let path = discover_libass().ok_or_else(|| {
             error(
-                "libass no encontrado: defina SEARSUB_LIBASS_DLL o coloque \
+                "libass no encontrado: defina SNAPCUE_LIBASS_DLL o coloque \
                  runtime/downloads/libass-0.17.5-ucrt64/x64/libass-9.dll",
             )
         })?;
@@ -105,7 +105,7 @@ impl LibassRenderer {
     pub fn with_options(options: RenderOptions) -> Result<Self> {
         let path = discover_libass().ok_or_else(|| {
             error(
-                "libass no encontrado: defina SEARSUB_LIBASS_DLL o coloque \
+                "libass no encontrado: defina SNAPCUE_LIBASS_DLL o coloque \
                  runtime/downloads/libass-0.17.5-ucrt64/x64/libass-9.dll",
             )
         })?;
@@ -249,6 +249,10 @@ impl SubtitleRenderer for LibassRenderer {
     }
 
     fn render(&mut self, frame: &VideoFrame, ass: &str, time: Time) -> Result<VideoFrame> {
+        self.render_owned(frame.clone(), ass, time)
+    }
+
+    fn render_owned(&mut self, mut frame: VideoFrame, ass: &str, time: Time) -> Result<VideoFrame> {
         // This render consumes libass's "change": the next layer cannot trust the previous one.
         self.last_overlay_size = None;
         let width = frame.width as usize;
@@ -270,7 +274,7 @@ impl SubtitleRenderer for LibassRenderer {
         if ass.trim().is_empty() {
             // Without an ASS document there is nothing to paint, and `ass_read_memory("")`
             // returns NULL (it would fail). The frame is returned intact.
-            return Ok(frame.clone());
+            return Ok(frame);
         }
         self.ensure_track(ass)?;
         // The drawing size (frame) is the frame's own size, which may be reduced by the preview.
@@ -290,22 +294,12 @@ impl SubtitleRenderer for LibassRenderer {
             if images.is_null() {
                 // No active subtitle at this instant: the frame comes out the same as it went in and
                 // shares its buffer, without copying it.
-                return Ok(frame.clone());
+                return Ok(frame);
             }
-            // A single copy (the one made by `Arc::from`) and the blending is done on it, before sharing it.
-            let mut rgba: Arc<[u8]> = Arc::from(&frame.rgba[..]);
-            let Some(buffer) = Arc::get_mut(&mut rgba) else {
-                return Err(error(t!("búfer RGBA compartido antes de mezclar los subtítulos")));
-            };
-            blend_images(buffer, width, height, images);
-            Ok(VideoFrame {
-                number: frame.number,
-                pts: frame.pts,
-                width: frame.width,
-                height: frame.height,
-                stride: frame.stride,
-                rgba,
-            })
+            // A paused preview or an OCR job may still share the original. Only those
+            // cases need a copy. The blending math and libass timing are identical.
+            blend_images(Arc::make_mut(&mut frame.rgba), width, height, images);
+            Ok(frame)
         }
     }
 }
@@ -495,3 +489,85 @@ pub(crate) fn blend_image(
     touched
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn view<'a>(w: i32, h: i32, stride: usize, bitmap: &'a [u8], opacity: u32) -> ImageView<'a> {
+        ImageView {
+            w,
+            h,
+            stride,
+            bitmap,
+            color_r: 255,
+            color_g: 0,
+            color_b: 0,
+            opacity,
+            dst_x: 0,
+            dst_y: 0,
+        }
+    }
+
+    #[test]
+    fn time_ms_floors_like_reference() {
+        assert_eq!(time_ms(Time(1_999_999)), 1999);
+        assert_eq!(time_ms(Time(2_000_000)), 2000);
+        assert_eq!(time_ms(Time(0)), 0);
+        assert_eq!(time_ms(Time(-1)), -1);
+    }
+
+    #[test]
+    fn opaque_image_replaces_rgb_and_keeps_alpha() {
+        let mut dst = vec![0u8, 0, 0, 200, 0, 0, 0, 200, 0, 0, 0, 200, 0, 0, 0, 200];
+        let bitmap = [255u8; 4];
+        let img = view(2, 2, 2, &bitmap, 255);
+        assert!(blend_image(&mut dst, 2, 2, &img));
+        for pixel in dst.chunks_exact(4) {
+            assert_eq!(&pixel[..3], &[255, 0, 0]);
+            assert_eq!(pixel[3], 200, "el alfa original se conserva");
+        }
+    }
+
+    #[test]
+    fn half_opacity_blends_like_reference() {
+        let mut dst = vec![255u8; 4];
+        let bitmap = [255u8; 1];
+        let img = view(1, 1, 1, &bitmap, 128);
+        assert!(blend_image(&mut dst, 1, 1, &img));
+        // Pure red at 50% over white: R stays, G and B drop to about half.
+        assert_eq!(dst[0], 255);
+        assert_eq!(dst[1], 127);
+        assert_eq!(dst[2], 127);
+    }
+
+    #[test]
+    fn transparent_image_is_noop() {
+        let mut dst = vec![10u8, 20, 30, 255];
+        let bitmap = [255u8; 1];
+        let img = view(1, 1, 1, &bitmap, 0);
+        assert!(!blend_image(&mut dst, 1, 1, &img));
+        assert_eq!(dst, [10, 20, 30, 255]);
+    }
+
+    #[test]
+    fn out_of_bounds_columns_are_clipped() {
+        let mut dst = vec![0u8; 2 * 4];
+        let bitmap = [255u8, 255];
+        let mut img = view(2, 1, 2, &bitmap, 255);
+        img.dst_x = -1;
+        assert!(blend_image(&mut dst, 2, 1, &img));
+        assert_eq!(&dst[0..3], &[255, 0, 0]);
+        assert_eq!(&dst[4..7], &[0, 0, 0]);
+    }
+
+    #[test]
+    fn stride_larger_than_width_skips_padding() {
+        let mut dst = vec![0u8; 2 * 4];
+        // w=2, stride=4: two pixels + two of padding per row.
+        let bitmap = [255u8, 255, 9, 9];
+        let img = view(2, 1, 4, &bitmap, 255);
+        assert!(blend_image(&mut dst, 2, 1, &img));
+        assert_eq!(&dst[0..3], &[255, 0, 0]);
+        assert_eq!(&dst[4..7], &[255, 0, 0]);
+    }
+}

@@ -1629,6 +1629,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "gpu-allocator"
+version = "0.27.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c151a2a5ef800297b4e79efa4f4bec035c5f51d5ae587287c9b952bdf734cacd"
+dependencies = [
+ "log",
+ "presser",
+ "thiserror 1.0.69",
+ "windows 0.58.0",
+]
+
+[[package]]
 name = "gpu-descriptor"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3078,6 +3090,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "presser"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e8cf8e6a8aa66ce33f63993ffc4ea4271eb5b0530a9002db8455ea6050c77bfa"
+
+[[package]]
 name = "primal-check"
 version = "0.3.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3262,6 +3280,12 @@ checksum = "caa0f4137e1c0a72f4c651489402276c8e8e1cf081f3b0ba156d2cbeef09e86a"
 dependencies = [
  "rand_core 0.10.1",
 ]
+
+[[package]]
+name = "range-alloc"
+version = "0.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ca45419789ae5a7899559e9512e58ca889e41f04f1f2445e9f4b290ceccd1d08"
 
 [[package]]
 name = "raw-window-handle"
@@ -3579,155 +3603,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
-name = "searsub"
-version = "0.8.2"
-dependencies = [
- "arboard",
- "bzip2",
- "eframe",
- "egui-phosphor",
- "embed-resource",
- "image",
- "reqwest",
- "rfd",
- "searsub-ai",
- "searsub-app",
- "searsub-contracts",
- "searsub-editor",
- "searsub-hwdec",
- "searsub-media",
- "searsub-platform",
- "searsub-render",
- "searsub-storage",
- "searsub-ui",
- "serde",
- "serde_json",
- "sha2",
- "tar",
- "wgpu",
-]
-
-[[package]]
-name = "searsub-ai"
-version = "0.8.2"
-dependencies = [
- "base64 0.22.1",
- "image",
- "libloading 0.9.0",
- "ort",
- "regex",
- "reqwest",
- "searsub-contracts",
- "searsub-platform",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "searsub-app"
-version = "0.8.2"
-dependencies = [
- "searsub-automation",
- "searsub-contracts",
- "searsub-editor",
- "searsub-media",
- "searsub-platform",
- "searsub-render",
-]
-
-[[package]]
-name = "searsub-automation"
-version = "0.8.2"
-dependencies = [
- "cc",
- "luajit-src",
- "mlua",
- "regex",
- "searsub-contracts",
-]
-
-[[package]]
-name = "searsub-contracts"
-version = "0.8.2"
-dependencies = [
- "serde",
- "serde_json",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "searsub-editor"
-version = "0.8.2"
-dependencies = [
- "anyhow",
- "regex",
- "searsub-contracts",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "searsub-hwdec"
-version = "0.8.2"
-dependencies = [
- "cc",
- "searsub-contracts",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "searsub-media"
-version = "0.8.2"
-dependencies = [
- "blake3",
- "libloading 0.9.0",
- "memmap2",
- "rustfft",
- "searsub-contracts",
- "tempfile",
-]
-
-[[package]]
-name = "searsub-platform"
-version = "0.8.2"
-dependencies = [
- "cpal",
- "searsub-contracts",
- "windows 0.62.2",
-]
-
-[[package]]
-name = "searsub-render"
-version = "0.8.2"
-dependencies = [
- "libloading 0.9.0",
- "searsub-contracts",
-]
-
-[[package]]
-name = "searsub-storage"
-version = "0.8.2"
-dependencies = [
- "blake3",
- "rusqlite",
- "searsub-contracts",
- "windows 0.62.2",
-]
-
-[[package]]
-name = "searsub-ui"
-version = "0.8.2"
-dependencies = [
- "searsub-ai",
- "searsub-contracts",
- "searsub-editor",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "security-framework"
 version = "3.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3971,6 +3846,185 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dd538fb6910ac1099850255cf94a94df6551fbdd602454387d0adb2d1ca6dead"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "snapcue"
+version = "1.0.0"
+dependencies = [
+ "arboard",
+ "ash",
+ "bzip2",
+ "eframe",
+ "egui-phosphor",
+ "egui-winit",
+ "embed-resource",
+ "image",
+ "pollster",
+ "reqwest",
+ "rfd",
+ "serde",
+ "serde_json",
+ "sha2",
+ "snapcue-ai",
+ "snapcue-app",
+ "snapcue-contracts",
+ "snapcue-editor",
+ "snapcue-frame",
+ "snapcue-hwdec",
+ "snapcue-media",
+ "snapcue-platform",
+ "snapcue-qc",
+ "snapcue-render",
+ "snapcue-storage",
+ "snapcue-ui",
+ "tar",
+ "tempfile",
+ "wgpu",
+ "windows 0.58.0",
+]
+
+[[package]]
+name = "snapcue-ai"
+version = "1.0.0"
+dependencies = [
+ "base64 0.22.1",
+ "image",
+ "libloading 0.9.0",
+ "ort",
+ "regex",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "snapcue-contracts",
+ "snapcue-platform",
+ "snapcue-render",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "snapcue-app"
+version = "1.0.0"
+dependencies = [
+ "snapcue-automation",
+ "snapcue-contracts",
+ "snapcue-editor",
+ "snapcue-media",
+ "snapcue-platform",
+ "snapcue-render",
+ "tempfile",
+]
+
+[[package]]
+name = "snapcue-automation"
+version = "1.0.0"
+dependencies = [
+ "cc",
+ "luajit-src",
+ "mlua",
+ "regex",
+ "snapcue-contracts",
+ "tempfile",
+]
+
+[[package]]
+name = "snapcue-contracts"
+version = "1.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "snapcue-editor"
+version = "1.0.0"
+dependencies = [
+ "anyhow",
+ "regex",
+ "serde",
+ "serde_json",
+ "snapcue-contracts",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "snapcue-frame"
+version = "1.0.0"
+
+[[package]]
+name = "snapcue-hwdec"
+version = "1.0.0"
+dependencies = [
+ "cc",
+ "snapcue-contracts",
+ "tempfile",
+ "thiserror 2.0.21",
+ "windows 0.62.2",
+]
+
+[[package]]
+name = "snapcue-media"
+version = "1.0.0"
+dependencies = [
+ "blake3",
+ "libloading 0.9.0",
+ "memmap2",
+ "rustfft",
+ "snapcue-contracts",
+ "tempfile",
+]
+
+[[package]]
+name = "snapcue-platform"
+version = "1.0.0"
+dependencies = [
+ "cpal",
+ "snapcue-contracts",
+ "tempfile",
+ "ttf-parser",
+ "windows 0.62.2",
+]
+
+[[package]]
+name = "snapcue-qc"
+version = "1.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "snapcue-contracts",
+ "snapcue-editor",
+]
+
+[[package]]
+name = "snapcue-render"
+version = "1.0.0"
+dependencies = [
+ "libloading 0.9.0",
+ "snapcue-contracts",
+]
+
+[[package]]
+name = "snapcue-storage"
+version = "1.0.0"
+dependencies = [
+ "blake3",
+ "rusqlite",
+ "snapcue-contracts",
+ "tempfile",
+ "windows 0.62.2",
+]
+
+[[package]]
+name = "snapcue-ui"
+version = "1.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "snapcue-ai",
+ "snapcue-contracts",
+ "snapcue-editor",
 ]
 
 [[package]]
@@ -4869,6 +4923,7 @@ dependencies = [
  "android_system_properties",
  "arrayvec",
  "ash",
+ "bit-set",
  "bitflags 2.13.2",
  "bytemuck",
  "cfg-if",
@@ -4876,6 +4931,7 @@ dependencies = [
  "glow",
  "glutin_wgl_sys",
  "gpu-alloc",
+ "gpu-allocator",
  "gpu-descriptor",
  "hashbrown 0.16.1",
  "js-sys",
@@ -4886,11 +4942,13 @@ dependencies = [
  "naga",
  "ndk-sys",
  "objc",
+ "once_cell",
  "ordered-float",
  "parking_lot",
  "portable-atomic",
  "portable-atomic-util",
  "profiling",
+ "range-alloc",
  "raw-window-handle",
  "renderdoc-sys",
  "smallvec",
@@ -4899,6 +4957,7 @@ dependencies = [
  "web-sys",
  "wgpu-types",
  "windows 0.58.0",
+ "windows-core 0.58.0",
 ]
 
 [[package]]

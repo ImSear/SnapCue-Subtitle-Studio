@@ -1,5 +1,5 @@
 //! On-disk state of the voice models: per-model folder, state, occupied space
-//! and deletion. It downloads nothing: `searsub` does the download under an
+//! and deletion. It downloads nothing: `snapcue` does the download under an
 //! explicit user order.
 //!
 //! - [`EstadoModelo::Listo`] state: the main file exists and its size matches
@@ -26,7 +26,7 @@ pub enum EstadoModelo {
     Corrupto,
 }
 
-/// Manager for the models folder (`%LOCALAPPDATA%\SearSubAI\models`).
+/// Manager for the models folder (`%LOCALAPPDATA%\SnapCue\models`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelStore {
     raiz: PathBuf,
@@ -40,7 +40,7 @@ impl ModelStore {
 
     /// Manager over the user data folder; `None` if `LOCALAPPDATA` is missing.
     pub fn predeterminado() -> Option<Self> {
-        searsub_platform::paths::models_dir().ok().map(Self::new)
+        snapcue_platform::paths::models_dir().ok().map(Self::new)
     }
 
     pub fn raiz(&self) -> &Path {

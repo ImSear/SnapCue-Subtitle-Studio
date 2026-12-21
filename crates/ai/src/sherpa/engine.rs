@@ -16,7 +16,7 @@ use crate::{
     vad::{EnergyVadParams, detect_speech},
     whisper::SAMPLE_RATE,
 };
-use searsub_contracts::{t, tf, Cancellation, Error, Result, Time, error};
+use snapcue_contracts::{t, tf, Cancellation, Error, Result, Time, error};
 use std::{
     ffi::CString,
     path::{Path, PathBuf},
@@ -113,7 +113,7 @@ impl std::fmt::Display for SherpaError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             SherpaError::DllMissing => f.write_str(&t!(
-                "no se encontraron las DLL de sherpa-onnx: ejecute scripts/fetch-sherpa.ps1 o defina SEARSUB_SHERPA_DIR"
+                "no se encontraron las DLL de sherpa-onnx: ejecute scripts/fetch-sherpa.ps1 o defina SNAPCUE_SHERPA_DIR"
             )),
             SherpaError::Dll(message) | SherpaError::Message(message) => f.write_str(message),
             SherpaError::UnknownModel { id } => {
@@ -153,7 +153,7 @@ static PRELOADED: OnceLock<std::result::Result<Arc<SherpaApi>, String>> = OnceLo
 /// its own ONNX Runtime version. It returns the DLL directory.
 pub fn preload() -> std::result::Result<PathBuf, String> {
     let dir = models::dll_dir().ok_or_else(|| {
-        t!("no se encontraron las DLL de sherpa-onnx: ejecute scripts/fetch-sherpa.ps1 o defina SEARSUB_SHERPA_DIR")
+        t!("no se encontraron las DLL de sherpa-onnx: ejecute scripts/fetch-sherpa.ps1 o defina SNAPCUE_SHERPA_DIR")
     })?;
     match PRELOADED.get_or_init(|| SherpaApi::load(&dir).map(Arc::new)) {
         Ok(_) => Ok(dir),
@@ -210,7 +210,7 @@ impl SherpaEngine {
     pub fn for_model(id: &str) -> SherpaResult<Self> {
         let dir = models::model_dir_for(id).ok_or_else(|| SherpaError::ModelMissing {
             dir: voice_modes::models_root()
-                .unwrap_or_else(|| PathBuf::from("%LOCALAPPDATA%\\SearSubAI\\models"))
+                .unwrap_or_else(|| PathBuf::from("%LOCALAPPDATA%\\SnapCue\\models"))
                 .join(
                     voice_modes::by_id(id)
                         .map(|model| model.folder)
@@ -1033,6 +1033,73 @@ fn cut_long_sentence(sentence: &str) -> Vec<String> {
     }
     pieces.retain(|piece| !piece.is_empty());
     if pieces.is_empty() { vec![sentence.to_owned()] } else { pieces }
+}
+
+#[cfg(test)]
+mod placement_tests {
+    use super::*;
+    use crate::vad::SpeechRegion;
+
+    fn region(start_ms: i64, end_ms: i64) -> SpeechRegion {
+        SpeechRegion { start: Time::from_ms(start_ms), end: Time::from_ms(end_ms) }
+    }
+
+    #[test]
+    fn chinese_text_without_spaces_is_split_at_the_full_width_marks() {
+        let text = "当城市被笼罩在一片灰色，只有血液昭示生命还烘热。如肉长城都遵循这个规则：看谁比谁有资格。让宝宝被最后的视线定格。我用火焰。";
+        let sentences = split_sentences(text);
+        assert_eq!(sentences.len(), 4, "{sentences:?}");
+        assert!(sentences[0].ends_with("还烘热。") && sentences[3] == "我用火焰。");
+    }
+
+    #[test]
+    fn ascii_marks_need_a_space_and_quotes_stay_with_their_sentence() {
+        assert_eq!(split_sentences("Mide 3.5 metros. ¿Qué dices? Nada"), vec!["Mide 3.5 metros.", "¿Qué dices?", "Nada"]);
+        assert_eq!(split_sentences("他说：“走吧。”然后走了。"), vec!["他说：“走吧。”", "然后走了。"]);
+        assert!(split_sentences("   ").is_empty());
+    }
+
+    #[test]
+    fn a_very_long_sentence_is_cut_at_commas() {
+        let long = "一二三四五六七八九十一二三四五六七八九十，一二三四五六七八九十一二三四五六七八九十，一二三四五六七八九十一二三四五六七八九十。";
+        let pieces = split_sentences(long);
+        assert!(pieces.len() >= 3, "{pieces:?}");
+        assert_eq!(pieces.concat(), long, "nothing is lost");
+        assert!(pieces.iter().all(|piece| piece.chars().count() <= 50), "{pieces:?}");
+    }
+
+    #[test]
+    fn sentences_are_placed_over_the_speech_and_skip_the_silences() {
+        // Speech from 1 s to 4 s and from 10 s to 13 s: six seconds of speech in a 15 s clip.
+        let regions = [region(1_000, 4_000), region(10_000, 13_000)];
+        let sentences: Vec<String> = ["aaaa", "bbbb"].iter().map(|s| s.to_string()).collect();
+        let spans = place_on_speech(&sentences, &regions, Time::from_ms(15_000));
+        assert_eq!(spans[0], (Time::from_ms(1_000), Time::from_ms(4_000)), "the first sentence is the first region");
+        assert_eq!(spans[1], (Time::from_ms(10_000), Time::from_ms(13_000)), "the second one starts at the next speech");
+    }
+
+    #[test]
+    fn a_sentence_can_straddle_two_regions_and_the_spans_never_overlap() {
+        let regions = [region(0, 2_000), region(8_000, 10_000)];
+        let sentences: Vec<String> = ["aa", "bbbb", "cc"].iter().map(|s| s.to_string()).collect();
+        let spans = place_on_speech(&sentences, &regions, Time::from_ms(12_000));
+        assert_eq!(spans.len(), 3);
+        assert_eq!(spans[0].0, Time::from_ms(0));
+        assert_eq!(spans[2].1, Time::from_ms(10_000), "the last one ends with the speech");
+        for pair in spans.windows(2) {
+            assert!(pair[0].1 <= pair[1].0, "{pair:?}");
+        }
+        assert!(spans.iter().all(|(s, e)| s <= e && e.0 <= 12_000_000));
+        // The middle sentence starts in the first region and ends in the second one.
+        assert!(spans[1].0 < Time::from_ms(2_000) && spans[1].1 > Time::from_ms(8_000));
+    }
+
+    #[test]
+    fn without_regions_the_whole_audio_is_the_speech() {
+        let sentences: Vec<String> = ["aaaa", "aaaa"].iter().map(|s| s.to_string()).collect();
+        let spans = place_on_speech(&sentences, &[], Time::from_ms(8_000));
+        assert_eq!(spans, vec![(Time::from_ms(0), Time::from_ms(4_000)), (Time::from_ms(4_000), Time::from_ms(8_000))]);
+    }
 }
 
 fn seconds_to_time(seconds: f32) -> Time {

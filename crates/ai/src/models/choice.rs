@@ -13,7 +13,7 @@
 
 use super::ModelId;
 use crate::speech::LanguageCode;
-use searsub_contracts::Time;
+use snapcue_contracts::Time;
 
 /// European languages covered by Parakeet TDT 0.6B v3 (to be confirmed in the spike).
 pub const IDIOMAS_PARAKEET: &[&str] = &[
@@ -48,3 +48,52 @@ pub fn choose_intermediate(language: Option<&str>, duration: Time, ram_bytes: u6
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RAM_ALTA: u64 = 16 * GIB;
+    const RAM_BAJA: u64 = 4 * GIB;
+    const CORTO: Time = Time(30_000_000);
+    const LARGO: Time = Time(3_600_000_000);
+
+    #[test]
+    fn spanish_goes_to_parakeet() {
+        assert_eq!(choose_intermediate(Some("es"), LARGO, RAM_ALTA), ModelId::Parakeet06BV3);
+        assert_eq!(choose_intermediate(Some("es-ES"), CORTO, RAM_BAJA), ModelId::Parakeet06BV3);
+    }
+
+    #[test]
+    fn languages_outside_parakeet_go_to_qwen() {
+        assert_eq!(choose_intermediate(Some("zh"), CORTO, RAM_ALTA), ModelId::Qwen3Asr06B);
+        assert_eq!(choose_intermediate(Some("ja"), LARGO, RAM_BAJA), ModelId::Qwen3Asr06B);
+    }
+
+    #[test]
+    fn automatic_detection_prefers_parakeet_for_short_audio() {
+        for language in [None, Some(""), Some("auto")] {
+            assert_eq!(choose_intermediate(language, CORTO, RAM_ALTA), ModelId::Parakeet06BV3);
+        }
+    }
+
+    #[test]
+    fn automatic_detection_uses_qwen_only_for_long_audio_with_enough_ram() {
+        assert_eq!(choose_intermediate(None, LARGO, RAM_ALTA), ModelId::Qwen3Asr06B);
+        assert_eq!(choose_intermediate(None, LARGO, RAM_BAJA), ModelId::Parakeet06BV3);
+    }
+
+    #[test]
+    fn the_result_is_always_an_intermediate_model() {
+        for language in [None, Some("es"), Some("zh"), Some("de")] {
+            for ram in [RAM_BAJA, RAM_ALTA] {
+                for duration in [CORTO, LARGO] {
+                    let chosen = choose_intermediate(language, duration, ram);
+                    assert!(
+                        matches!(chosen, ModelId::Parakeet06BV3 | ModelId::Qwen3Asr06B),
+                        "{chosen:?}"
+                    );
+                }
+            }
+        }
+    }
+}

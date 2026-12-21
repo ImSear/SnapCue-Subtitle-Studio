@@ -7,16 +7,19 @@
 //!   publishes [`HotkeyEvent`] over a channel; the UI collects them with `try_recv` in its
 //!   loop, without blocking.
 //! - With no hotkeys registered the thread sleeps blocked on the channel (zero cost);
-//!   with hotkeys, it pumps the message queue every 5 ms.
+//!   with hotkeys it waits for either a command event or Windows input.
 //! - `MOD_NOREPEAT` is always set: holding the key down does not repeat.
 
-use searsub_contracts::{error, t, tf, Result};
+use snapcue_contracts::{error, t, tf, Result};
 use std::{
     sync::mpsc::{self, Receiver, Sender},
     thread::{self, JoinHandle},
     time::Duration,
 };
+use std::{os::windows::io::{AsRawHandle,FromRawHandle,OwnedHandle}, sync::Arc};
 use windows::Win32::{
+    Foundation::{HANDLE,WAIT_FAILED},
+    System::Threading::{CreateEventW,SetEvent,INFINITE},
     UI::{
         Input::KeyboardAndMouse::{
             RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
@@ -24,7 +27,7 @@ use windows::Win32::{
             VK_INSERT, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SNAPSHOT, VK_SPACE,
             VK_TAB, VK_UP,
         },
-        WindowsAndMessaging::{PeekMessageW, MSG, PM_REMOVE, WM_HOTKEY},
+        WindowsAndMessaging::{PeekMessageW, MSG, PM_REMOVE, WM_HOTKEY, MsgWaitForMultipleObjectsEx, MWMO_INPUTAVAILABLE, QS_ALLINPUT},
     },
 };
 
@@ -137,6 +140,7 @@ enum Command {
 /// Registers global hotkeys and publishes their presses.
 pub struct HotkeyManager {
     commands: Sender<Command>,
+    wake: Arc<OwnedHandle>,
     events: Receiver<HotkeyEvent>,
     join: Option<JoinHandle<()>>,
 }
@@ -145,12 +149,18 @@ impl HotkeyManager {
     pub fn new() -> Result<Self> {
         let (commands, command_rx) = mpsc::channel();
         let (event_tx, events) = mpsc::channel();
+        // An auto-reset event cannot lose a command posted between draining and waiting.
+        let event = unsafe { CreateEventW(None, false, false, None) }.map_err(error)?;
+        // SAFETY: CreateEventW returned a fresh owned handle, closed after both ends exit.
+        let wake = Arc::new(unsafe { OwnedHandle::from_raw_handle(event.0) });
+        let signal = Arc::clone(&wake);
         let join = thread::Builder::new()
-            .name("searsub-hotkeys".to_owned())
-            .spawn(move || run(command_rx, event_tx))
+            .name("snapcue-hotkeys".to_owned())
+            .spawn(move || run(command_rx, event_tx, signal))
             .map_err(|e| error(tf!("no se pudo lanzar el hilo de atajos: {e}", e = e)))?;
         Ok(Self {
             commands,
+            wake,
             events,
             join: Some(join),
         })
@@ -183,6 +193,7 @@ impl HotkeyManager {
         self.commands
             .send(make(reply))
             .map_err(|_| error(t!("gestor de atajos detenido")))?;
+        unsafe { SetEvent(HANDLE(self.wake.as_raw_handle())) }.map_err(error)?;
         response
             .recv_timeout(Duration::from_secs(2))
             .map_err(|_| error(t!("el gestor de atajos no respondió")))?
@@ -192,13 +203,14 @@ impl HotkeyManager {
 impl Drop for HotkeyManager {
     fn drop(&mut self) {
         let _ = self.commands.send(Command::Shutdown);
+        let _ = unsafe { SetEvent(HANDLE(self.wake.as_raw_handle())) };
         if let Some(join) = self.join.take() {
             let _ = join.join();
         }
     }
 }
 
-fn run(rx: Receiver<Command>, events: Sender<HotkeyEvent>) {
+fn run(rx: Receiver<Command>, events: Sender<HotkeyEvent>, wake: Arc<OwnedHandle>) {
     let mut registered: Vec<i32> = Vec::new();
     loop {
         if registered.is_empty() {
@@ -228,7 +240,15 @@ fn run(rx: Receiver<Command>, events: Sender<HotkeyEvent>) {
                 }
             }
         }
-        thread::sleep(Duration::from_millis(5));
+        if !registered.is_empty() {
+            let handles = [HANDLE(wake.as_raw_handle())];
+            // SAFETY: the handle lives through this wait. Only this thread owns this message queue.
+            let result = unsafe { MsgWaitForMultipleObjectsEx(Some(&handles), INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE) };
+            if result == WAIT_FAILED {
+                // Keep registration and shutdown functional on a failing driver.
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
     }
 }
 
@@ -240,6 +260,7 @@ fn pump(events: &Sender<HotkeyEvent>) {
                 let _ = events.send(HotkeyEvent {
                     id: message.wParam.0 as i32,
                 });
+                snapcue_contracts::wake::wake();
             }
         }
     }
@@ -300,3 +321,40 @@ fn unregister_all(registered: &[i32]) {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_modifiers_and_keys() {
+        let ctrl_shift_c = Hotkey::parse("Ctrl+Shift+C").unwrap();
+        assert_eq!(
+            ctrl_shift_c.modifiers,
+            MOD_CONTROL.0 | MOD_SHIFT.0 | MOD_NOREPEAT.0
+        );
+        assert_eq!(ctrl_shift_c.virtual_key, b'C' as u32);
+
+        let f9 = Hotkey::parse("F9").unwrap();
+        assert_eq!(f9.modifiers, MOD_NOREPEAT.0, "sin modificadores");
+        assert_eq!(f9.virtual_key, VK_F1.0 as u32 + 8);
+
+        let capture = Hotkey::parse("win+PRINTSCREEN").unwrap();
+        assert_eq!(capture.modifiers, MOD_WIN.0 | MOD_NOREPEAT.0);
+        assert_eq!(capture.virtual_key, VK_SNAPSHOT.0 as u32);
+
+        let f24 = Hotkey::parse("F24").unwrap();
+        assert_eq!(f24.virtual_key, VK_F1.0 as u32 + 23);
+    }
+
+    #[test]
+    fn rejects_invalid_combos() {
+        for text in ["", "Ctrl+", "Ctrl+Ctrl+K", "Ctrl+K+J", "Foo", "F25", "Ctrl+F0"] {
+            assert!(Hotkey::parse(text).is_err(), "debe fallar: '{text}'");
+        }
+        let manager = HotkeyManager::new().unwrap();
+        assert!(manager.register(0, Hotkey::parse("F9").unwrap()).is_err());
+        assert!(manager
+            .register(MAX_HOTKEY_ID + 1, Hotkey::parse("F9").unwrap())
+            .is_err());
+    }
+}

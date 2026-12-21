@@ -13,7 +13,7 @@
 //! - Blending of each `ASS_Image` with `k = mask_alpha * opacity / 255`.
 //!
 //! The DLL is not a build-time link: `LibassRenderer::new()` locates
-//! `libass-9.dll` (variable `SEARSUB_LIBASS_DLL`, next to the executable or the
+//! `libass-9.dll` (variable `SNAPCUE_LIBASS_DLL`, next to the executable or the
 //! bundle `runtime/downloads/libass-0.17.5-ucrt64/x64`) and fails with a clear message
 //! if it does not exist. The bundle is provisioned with
 //! `scripts/fetch-libass-msys2.ps1` (official MSYS2 packages, licenses

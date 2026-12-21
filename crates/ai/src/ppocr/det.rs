@@ -33,7 +33,9 @@ pub(crate) fn preprocess(img: &ColorImage) -> (Vec<f32>, u32, u32) {
     let width = img.width as f32;
     let height = img.height as f32;
     let min_side = width.min(height);
-    let ratio = if min_side < LIMIT_SIDE_LEN { LIMIT_SIDE_LEN / min_side } else { 1.0 };
+    // Thin bands and single-row crops must not turn into gigapixel tensors.
+    // Never shrink the source to compensate for its aspect ratio.
+    let ratio = (LIMIT_SIDE_LEN / min_side).min(4096.0 / width.max(height)).max(1.0);
     let resized_w = round_to_32((width * ratio) as i64 as f32);
     let resized_h = round_to_32((height * ratio) as i64 as f32);
     let resized = resize_bilinear(img, resized_w, resized_h);
@@ -189,3 +191,76 @@ pub(crate) fn postprocess(
     boxes
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn solid_map(w: usize, h: usize, rect: (usize, usize, usize, usize), inside: f32, outside: f32) -> Vec<f32> {
+        let mut map = vec![outside; w * h];
+        for y in rect.1..rect.3 {
+            for x in rect.0..rect.2 {
+                map[y * w + x] = inside;
+            }
+        }
+        map
+    }
+
+    #[test]
+    fn one_block_becomes_one_expanded_box() {
+        let map = solid_map(64, 64, (10, 10, 30, 20), 0.9, 0.1);
+        let boxes = postprocess(&map, 64, 64, 64, 64);
+        assert_eq!(boxes.len(), 1);
+        let b = boxes[0];
+        // The dilated box is 21x11 from (10,10); unclip adds
+        // d = 21*11*1.6/(2*(21+11)) = 5.775 per side.
+        assert!((b.x0 - (10.0 - 5.775)).abs() < 0.01, "x0 = {}", b.x0);
+        assert!((b.y0 - (10.0 - 5.775)).abs() < 0.01, "y0 = {}", b.y0);
+        assert!((b.x1 - (31.0 + 5.775)).abs() < 0.01, "x1 = {}", b.x1);
+        assert!((b.y1 - (21.0 + 5.775)).abs() < 0.01, "y1 = {}", b.y1);
+        // The score is evaluated over the dilated box 21x11: 200 pixels
+        // from the original block (0.9) and 31 from the dilated border (0.1).
+        let expected = (200.0 * 0.9 + 31.0 * 0.1) / 231.0;
+        assert!((b.score - expected).abs() < 1e-5, "score = {}", b.score);
+    }
+
+    #[test]
+    fn low_score_and_tiny_blocks_are_dropped() {
+        // Large block but with average probability below 0.5.
+        let map = solid_map(64, 64, (10, 10, 40, 30), 0.4, 0.0);
+        assert!(postprocess(&map, 64, 64, 64, 64).is_empty());
+        // 2x2 block (< min_size).
+        let map = solid_map(64, 64, (10, 10, 12, 12), 0.9, 0.0);
+        assert!(postprocess(&map, 64, 64, 64, 64).is_empty());
+    }
+
+    #[test]
+    fn reading_order_is_top_to_bottom_then_left_to_right() {
+        let mut map = solid_map(96, 96, (0, 0, 0, 0), 0.0, 0.0);
+        for (rect, value) in [
+            ((10, 60, 40, 80), 0.9f32),
+            ((10, 10, 40, 30), 0.9),
+            ((50, 60, 80, 80), 0.9),
+        ] {
+            for y in rect.1..rect.3 {
+                for x in rect.0..rect.2 {
+                    map[y * 96 + x] = value;
+                }
+            }
+        }
+        let boxes = postprocess(&map, 96, 96, 96, 96);
+        assert_eq!(boxes.len(), 3);
+        assert!(boxes[0].y0 < boxes[1].y0);
+        assert!(boxes[1].x0 < boxes[2].x0);
+        assert!((boxes[1].y0 - boxes[2].y0).abs() < 0.01);
+    }
+
+    #[test]
+    fn boxes_scale_back_to_original_size() {
+        let map = solid_map(64, 64, (10, 10, 30, 20), 0.9, 0.0);
+        let scaled = postprocess(&map, 64, 64, 128, 32);
+        assert_eq!(scaled.len(), 1);
+        let b = scaled[0];
+        assert!(b.x1 > 60.0 && b.x1 <= 128.0, "x1 = {}", b.x1);
+        assert!(b.y1 <= 32.0, "y1 = {}", b.y1);
+    }
+}

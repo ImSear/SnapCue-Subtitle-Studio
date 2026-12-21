@@ -1,4 +1,4 @@
-use searsub_contracts::{Result, Time, VideoFrame, error};
+use snapcue_contracts::{Result, Time, VideoFrame, error};
 #[derive(Debug, Clone)]
 pub struct GuiFrameRequest {
     pub position: Time,

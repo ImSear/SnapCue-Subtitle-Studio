@@ -7,13 +7,13 @@
 //! when the last descriptor/mapping is closed, so nothing is left behind after the session.
 
 use memmap2::{Mmap, MmapMut};
-use searsub_contracts::{error, t, tf, Result, SampleStore};
+use snapcue_contracts::{error, t, tf, Result, SampleStore};
 
 /// `f32` samples in a read-only memory-mapped temporary file.
 ///
 /// Built in two phases: `build` fills the region (still writable) and
 /// then the mapping becomes read-only. The shared map (`Arc` in
-/// [`searsub_contracts::AudioSamples::Stored`]) can stay alive even if the
+/// [`snapcue_contracts::AudioSamples::Stored`]) can stay alive even if the
 /// original file no longer exists by name.
 #[derive(Debug)]
 pub struct MappedPcm {
@@ -69,3 +69,50 @@ impl SampleStore for MappedPcm {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_fills_and_reads_back() {
+        let pcm = MappedPcm::build(4, |region| {
+            for (index, value) in region.iter_mut().enumerate() {
+                *value = index as f32 * 0.5;
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(pcm.len(), 4);
+        assert!(!pcm.is_empty());
+        assert_eq!(pcm.samples(), [0.0, 0.5, 1.0, 1.5]);
+    }
+
+    #[test]
+    fn build_propagates_fill_error() {
+        let err = MappedPcm::build(8, |_| Err(error("fallo simulado"))).unwrap_err();
+        assert!(err.to_string().contains("fallo simulado"), "{err}");
+    }
+
+    #[test]
+    fn build_rejects_empty_region() {
+        assert!(MappedPcm::build(0, |_| Ok(())).is_err());
+    }
+
+    #[test]
+    fn addresses_are_sliceable_out_of_ram() {
+        // A large store (> 1 MiB) behaves like a normal slice.
+        let count = 300_000; // 1.2 MB of f32
+        let pcm = MappedPcm::build(count, |region| {
+            for (index, value) in region.iter_mut().enumerate() {
+                *value = index as f32;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let store: std::sync::Arc<dyn SampleStore> = std::sync::Arc::new(pcm);
+        assert_eq!(store.samples().len(), count);
+        assert_eq!(store.samples()[count - 1], (count - 1) as f32);
+        let window = &store.samples()[1_000..1_004];
+        assert_eq!(window, [1_000.0, 1_001.0, 1_002.0, 1_003.0]);
+    }
+}

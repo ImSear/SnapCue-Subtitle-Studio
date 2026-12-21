@@ -1,5 +1,5 @@
 use regex::Regex;
-use searsub_contracts::{OcrItem, OcrResult};
+use snapcue_contracts::{OcrItem, OcrResult};
 pub fn filter_by_confidence(result: &OcrResult, min_conf: f32) -> OcrResult {
     OcrResult {
         items: result

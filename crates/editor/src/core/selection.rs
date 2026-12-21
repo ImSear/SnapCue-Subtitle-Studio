@@ -55,3 +55,27 @@ impl GridSelection {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_shift_span_keeps_the_anchor_and_ctrl_click_moves_it() {
+        let mut selection = GridSelection::default();
+        selection.select(1, false);
+        assert_eq!(selection.anchor, Some(1));
+        selection.select_span(&[1, 2, 3], 3);
+        assert_eq!(selection.anchor, Some(1), "the first shift does not move the anchor");
+        assert_eq!(selection.active, Some(3));
+        selection.select_span(&[1, 2, 3, 4, 5], 5);
+        assert_eq!(selection.anchor, Some(1), "a second shift still starts at the original line");
+        assert_eq!(selection.selected.iter().copied().collect::<Vec<_>>(), vec![1, 2, 3, 4, 5]);
+        selection.toggle(4);
+        assert_eq!(selection.anchor, Some(4));
+        assert!(!selection.selected.contains(&4));
+        assert!(selection.selected.contains(&1));
+        selection.clear();
+        assert!(selection.anchor.is_none());
+        assert!(selection.selected.is_empty());
+    }
+}

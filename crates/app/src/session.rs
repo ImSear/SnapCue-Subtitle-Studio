@@ -10,10 +10,10 @@
 //! requested time, and `play()` continues from there.
 
 use crate::PlaybackEngine;
-use searsub_contracts::{
+use snapcue_contracts::{
     error, t, AudioBuffer, Cancellation, Error, MediaInfo, Result, Time, VideoFrame,
 };
-use searsub_platform::AudioPlayer;
+use snapcue_platform::AudioPlayer;
 use std::{path::Path, time::Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -209,11 +209,11 @@ impl PlaybackSession {
 /// copying them, so starting playback in the middle of a long track costs nothing.
 #[derive(Debug)]
 struct AudioSuffix {
-    samples: searsub_contracts::AudioSamples,
+    samples: snapcue_contracts::AudioSamples,
     start: usize,
 }
 
-impl searsub_contracts::SampleStore for AudioSuffix {
+impl snapcue_contracts::SampleStore for AudioSuffix {
     fn samples(&self) -> &[f32] {
         &self.samples[self.start..]
     }
@@ -231,10 +231,131 @@ pub fn slice_audio(buffer: &AudioBuffer, from: Time) -> Result<AudioBuffer> {
     Ok(AudioBuffer {
         sample_rate: buffer.sample_rate,
         channels: buffer.channels,
-        samples: searsub_contracts::AudioSamples::Stored(std::sync::Arc::new(AudioSuffix {
+        samples: snapcue_contracts::AudioSamples::Stored(std::sync::Arc::new(AudioSuffix {
             samples: buffer.samples.clone(),
             start,
         })),
     })
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use snapcue_contracts::MockMedia;
+    use std::{path::Path, thread::sleep, time::Duration};
+
+    /// MockMedia has no audio track: it exercises the monotonic fallback clock and
+    /// the clamping at the end of the media, without DLL or device.
+    fn mock_session() -> PlaybackSession {
+        let engine = PlaybackEngine::open(
+            Box::new(MockMedia::default()),
+            None,
+            Path::new("memoria"),
+            Path::new("cache"),
+            &Cancellation::default(),
+        )
+        .unwrap();
+        PlaybackSession::new(engine, &Cancellation::default()).unwrap()
+    }
+
+    #[test]
+    fn fallback_clock_advances_pauses_and_resumes() {
+        let mut session = mock_session();
+        assert!(!session.has_audio());
+        assert_eq!(session.position(), Time(0));
+        assert!(!session.is_playing());
+
+        session.play_from(Time(500_000)).unwrap();
+        assert!(session.is_playing());
+        sleep(Duration::from_millis(120));
+        let advanced = session.position();
+        assert!(
+            (500_000..1_000_000).contains(&advanced.0),
+            "posición {advanced:?}"
+        );
+
+        let frame = session.frame().unwrap();
+        assert!(
+            (12..24).contains(&frame.number),
+            "fotograma {} fuera del rango del reloj {advanced:?}",
+            frame.number
+        );
+
+        session.pause();
+        let paused = session.position();
+        sleep(Duration::from_millis(100));
+        assert_eq!(session.position(), paused, "en pausa el reloj no avanza");
+
+        session.resume().unwrap();
+        sleep(Duration::from_millis(100));
+        assert!(session.position() > paused, "al reanudar el reloj avanza");
+
+        session.stop();
+        assert_eq!(session.position(), Time(0));
+        assert!(!session.is_playing());
+    }
+
+    #[test]
+    fn seek_clamps_to_media_duration() {
+        let mut session = mock_session();
+        session.play_from(Time(99_000_000)).unwrap();
+        assert_eq!(session.position(), session.duration(), "seek limitado al final");
+        assert!(session.is_finished());
+        let frame = session.frame().unwrap();
+        assert_eq!(frame.number, 239, "último fotograma");
+
+        session.play_from(Time(-50)).unwrap();
+        assert_eq!(session.position(), Time(0), "seek negativo al inicio");
+    }
+
+    #[test]
+    fn resume_from_stopped_starts_at_zero() {
+        let mut session = mock_session();
+        session.resume().unwrap();
+        assert!(session.is_playing());
+        assert!(session.position().0 < 200_000, "recién arrancado");
+        session.stop();
+    }
+
+    #[test]
+    fn slice_audio_cuts_from_requested_time() {
+        let buffer = AudioBuffer {
+            sample_rate: 48_000,
+            channels: 2,
+            samples: vec![0.25f32; 48_000 * 2].into(), // 1 s
+        };
+        let sliced = slice_audio(&buffer, Time(250_000)).unwrap();
+        assert_eq!(sliced.channels, 2);
+        assert_eq!(sliced.samples.len(), 48_000 * 2 - 12_000 * 2);
+        // Beyond the end: empty buffer, not an error.
+        let empty = slice_audio(&buffer, Time(5_000_000)).unwrap();
+        assert!(empty.samples.is_empty());
+    }
+
+    /// Test store outside RAM (same contract as a mapped file).
+    #[derive(Debug)]
+    struct Store(Vec<f32>);
+
+    impl snapcue_contracts::SampleStore for Store {
+        fn samples(&self) -> &[f32] {
+            &self.0
+        }
+    }
+
+    #[test]
+    fn slice_audio_works_over_a_stored_backend() {
+        let buffer = AudioBuffer {
+            sample_rate: 48_000,
+            channels: 2,
+            samples: snapcue_contracts::AudioSamples::Stored(std::sync::Arc::new(Store(vec![
+                0.5f32;
+                48_000 * 2 * 3
+            ]))), // 3 s
+        };
+        let sliced = slice_audio(&buffer, Time(1_000_000)).unwrap();
+        assert_eq!(sliced.sample_rate, 48_000);
+        assert_eq!(sliced.channels, 2);
+        assert_eq!(sliced.samples.len(), 48_000 * 2 * 2, "2 s restantes");
+        assert!(sliced.samples.iter().all(|sample| *sample == 0.5));
+    }
+}

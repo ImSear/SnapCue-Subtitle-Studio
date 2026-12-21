@@ -31,7 +31,7 @@ jobs:
         run: |
           $env:SNAPCUE_FFMPEG_DIR = (Resolve-Path runtime/downloads/ffmpeg-8.1-lgpl-shared).Path
           Remove-Item Env:NoDefaultCurrentDirectoryInExePath -ErrorAction SilentlyContinue
-          cargo build --release -p searsub --locked
+          cargo build --release -p snapcue --locked
 
       - name: Report the executable
         shell: pwsh

@@ -4,6 +4,7 @@
 #define SNAPCUE_HWDEC_H
 
 #include <stdint.h>
+#include <stddef.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -47,12 +48,62 @@ typedef struct hwdec_frame {
     int32_t rows[2];
 } hwdec_frame;
 
+/* Where hwdec_next_frame_to left the frame. A hardware frame copied to a
+ * shared slot stays on the GPU (on_gpu); otherwise, or when asked for a RAM
+ * copy too, its planes are in RAM (in_ram, read them with hwdec_plane).
+ * A slot is two shared textures: luma (R8 or R16, tex_width x tex_height) and
+ * chroma (R8G8 or R16G16, half of each). `handle_y`/`handle_uv` are their NT
+ * handles (owned by the context, valid until the slot is recreated or the
+ * context closed); `generation` changes every time the slot is recreated. */
+typedef struct hwdec_gpu_frame {
+    int32_t on_gpu;
+    int32_t in_ram;
+    int32_t slot;
+    int32_t generation;
+    void *handle_y;
+    void *handle_uv;
+    int32_t tex_width;
+    int32_t tex_height;
+    /* The copy to the slot failed (message in err); the frame is in RAM. */
+    int32_t gpu_failed;
+    int32_t reserved;
+} hwdec_gpu_frame;
+
+/* Most shared slots a context can hold. */
+#define HWDEC_MAX_SLOTS 32
+
 int hwdec_open(const char *path_utf8, int prefer_hw, hwdec_ctx **out,
                char *err, int err_len);
+/* Like hwdec_open, but with `has_luid` the D3D11 device is created on the
+ * adapter whose LUID is `luid` (when it exists). */
+int hwdec_open_on(const char *path_utf8, int prefer_hw, int has_luid,
+                  int64_t luid, hwdec_ctx **out, char *err, int err_len);
+/* Writes the LUID of the adapter that decodes and returns 1; returns 0 when
+ * decoding in software. */
+int hwdec_adapter_luid(const hwdec_ctx *h, int64_t *luid);
+/* Next frame like hwdec_next_frame, but a hardware frame is copied on the GPU
+ * into shared slot `slot` (0..HWDEC_MAX_SLOTS-1) instead of to RAM; `slot` < 0
+ * delivers it to RAM. `also_ram` copies it to RAM as well. */
+int hwdec_next_frame_to(hwdec_ctx *h, int slot, int also_ram,
+                        hwdec_frame *frame, hwdec_gpu_frame *gpu,
+                        char *err, int err_len);
 void hwdec_close(hwdec_ctx *h);
+/* Release one idle slot on the decoder thread. */
+void hwdec_release_slot(hwdec_ctx *h, int slot);
 void hwdec_get_info(const hwdec_ctx *h, hwdec_info *info);
 int hwdec_seek(hwdec_ctx *h, int64_t target_us, char *err, int err_len);
+/* Like hwdec_seek; with `from_keyframe` the following frames start at the
+ * keyframe before the target instead of at the target. */
+int hwdec_seek_ex(hwdec_ctx *h, int64_t target_us, int from_keyframe, char *err,
+                  int err_len);
 int hwdec_next_frame(hwdec_ctx *h, hwdec_frame *frame, char *err, int err_len);
+/* Inspect presentation bounds before copying the picture into a shared
+ * texture or downloading it. A normal next call consumes the inspected frame. */
+int hwdec_sparse_targets(hwdec_ctx *h, const int64_t *pts, int count, int64_t through);
+
+int hwdec_peek_span(hwdec_ctx *h, int64_t *pts, int64_t *next, int *last,
+                    char *err, int err_len);
+void hwdec_discard_peeked(hwdec_ctx *h);
 const uint8_t *hwdec_plane(const hwdec_ctx *h, int plane);
 int hwdec_yuv_to_rgba(int width, int height, int p010, int matrix,
                       int full_range, const uint8_t *y, int y_stride,

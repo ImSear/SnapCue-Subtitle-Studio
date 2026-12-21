@@ -12,7 +12,7 @@
 //! Semibold"). Entries with several families separated by `&` produce one
 //! face per family.
 
-use searsub_contracts::{error, tf, Document, Result};
+use snapcue_contracts::{error, tf, Document, Result};
 use std::{
     collections::HashSet,
     path::{Path, PathBuf},
@@ -138,6 +138,17 @@ pub fn style_fonts(document: &Document) -> Vec<FontRequest> {
         }
     }
     requests
+}
+
+/// Test glyph coverage across all faces of a font collection. This does not
+/// predict the font a renderer might choose as a fallback.
+pub fn missing_glyphs(path: &Path, characters: &std::collections::BTreeSet<char>) -> Result<Vec<char>> {
+    let bytes = std::fs::read(path).map_err(snapcue_contracts::error)?;
+    let count = ttf_parser::fonts_in_collection(&bytes).unwrap_or(1);
+    let faces:Vec<_> = (0..count.min(256)).filter_map(|i|ttf_parser::Face::parse(&bytes,i).ok()).collect();
+    if faces.is_empty() { return Err(snapcue_contracts::error(snapcue_contracts::t!("No se pudo leer la fuente."))) }
+    Ok(characters.iter().copied().filter(|&c|!c.is_control() && !c.is_whitespace() &&
+        !faces.iter().any(|f|f.glyph_index(c).is_some())).collect())
 }
 
 /// Document styles whose family is not installed.
@@ -295,3 +306,81 @@ fn parse_font_value(registry_name: &str, file: &Path) -> Vec<FontFace> {
         .collect()
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_registry_names_into_families() {
+        let faces = parse_font_value("Arial (TrueType)", Path::new("arial.ttf"));
+        assert_eq!(faces.len(), 1);
+        assert_eq!(faces[0].family, "Arial");
+        assert!(!faces[0].bold && !faces[0].italic);
+
+        let faces = parse_font_value("Arial Bold Italic (TrueType)", Path::new("arialbi.ttf"));
+        assert_eq!(faces[0].family, "Arial");
+        assert!(faces[0].bold && faces[0].italic);
+
+        // Suffixes that are part of the real name are preserved.
+        let faces = parse_font_value("Arial Narrow (TrueType)", Path::new("arialn.ttf"));
+        assert_eq!(faces[0].family, "Arial Narrow");
+        assert!(!faces[0].bold);
+
+        let faces = parse_font_value("Segoe UI Semibold (TrueType)", Path::new("seguisb.ttf"));
+        assert_eq!(faces[0].family, "Segoe UI Semibold");
+
+        // Several families in one entry.
+        let faces = parse_font_value(
+            "MS Gothic & MS UI Gothic (TrueType)",
+            Path::new("msgothic.ttc"),
+        );
+        assert_eq!(faces.len(), 2);
+        assert_eq!(faces[0].family, "MS Gothic");
+        assert_eq!(faces[1].family, "MS UI Gothic");
+
+        // Without a suffix it also works.
+        let faces = parse_font_value("Candara Italic", Path::new("candara_i.ttf"));
+        assert_eq!(faces[0].family, "Candara");
+        assert!(faces[0].italic);
+    }
+
+    #[test]
+    fn style_fonts_reads_v4_styles_columns() {
+        let mut document = Document::default();
+        if let Some(section) = document
+            .sections
+            .iter_mut()
+            .find(|s| s.name.contains("Styles"))
+        {
+            section.lines.push(
+                "Style: Fuerte,Arial,-1,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,2,1,2,20,20,30,1"
+                    .to_string(),
+            );
+            section.lines.push(
+                "Style: Ausente,Fuente Inexistente XYZ,48,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,0,-1,0,0,100,100,0,0,1,2,1,2,20,20,30,1"
+                    .to_string(),
+            );
+        }
+        let requests = style_fonts(&document);
+        assert_eq!(
+            requests,
+            vec![
+                FontRequest {
+                    family: "Arial".to_string(),
+                    bold: false,
+                    italic: false
+                },
+                FontRequest {
+                    family: "Arial".to_string(),
+                    bold: true,
+                    italic: false
+                },
+                FontRequest {
+                    family: "Fuente Inexistente XYZ".to_string(),
+                    bold: false,
+                    italic: true
+                },
+            ]
+        );
+    }
+}

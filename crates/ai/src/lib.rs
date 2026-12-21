@@ -9,6 +9,7 @@ pub mod ocr_engine;
 pub mod ppocr;
 pub mod sherpa;
 pub mod speech;
+pub mod temporal;
 pub mod vad;
 pub mod whisper;
 pub use capture::*;

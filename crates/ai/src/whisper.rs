@@ -16,13 +16,13 @@
 //!   readable buffer (`take_log`) instead of cluttering the console.
 //! - **Models**: `ggml-*.bin` from ggml-org/whisper.cpp
 //!   (`scripts/fetch-whisper-model.ps1`); found in
-//!   `SEARSUB_WHISPER_MODEL`, `%LOCALAPPDATA%/SearSubAI/models/whisper`, next
+//!   `SNAPCUE_WHISPER_MODEL`, `%LOCALAPPDATA%/SnapCue/models/whisper`, next
 //!   to the executable (`whisper-models/`) and in the development checkout.
 //!
 //! Whisper works with mono PCM at 16 kHz: [`to_mono_16k`] converts any
 //! interleaved `AudioBuffer` (any rate and channel count) to that format
 //! with mono mixing and linear resampling (the same rule as `resample.rs`
-//! in `searsub-media`).
+//! in `snapcue-media`).
 //!
 //! - **Models**: besides `tiny`, `base`, `small` and any other `ggml-*.bin`
 //!   are supported; selection is by path (the panel lists the directory).
@@ -32,7 +32,7 @@
 //!   returned by whisper are already on the original timeline.
 
 use crate::vad::{detect_speech, EnergyVadParams, SpeechPlan, SpeechRegion};
-use searsub_contracts::{t, tf, Cancellation, Time};
+use snapcue_contracts::{t, tf, Cancellation, Time};
 use std::{
     ffi::{c_char, c_float, c_int, c_void, CStr, CString},
     path::{Path, PathBuf},
@@ -73,7 +73,7 @@ impl std::fmt::Display for WhisperError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             WhisperError::DllMissing => f.write_str(&t!(
-                "whisper.dll no encontrada: defina SEARSUB_WHISPER_DLL o coloque runtime/downloads/whisper-b5454-mingw/whisper.dll"
+                "whisper.dll no encontrada: defina SNAPCUE_WHISPER_DLL o coloque runtime/downloads/whisper-b5454-mingw/whisper.dll"
             )),
             WhisperError::DllLoad { path, message } => write!(
                 f,
@@ -187,7 +187,7 @@ pub enum VadOptions {
     /// No VAD: the full audio is submitted.
     Off,
     /// whisper.cpp's VAD with the Silero model. `model = None` uses the discovered
-    /// model (`SEARSUB_WHISPER_VAD_MODEL` or the models directory).
+    /// model (`SNAPCUE_WHISPER_VAD_MODEL` or the models directory).
     Silero {
         model: Option<PathBuf>,
         params: WhisperVadParams,
@@ -1197,7 +1197,7 @@ fn physical_cores() -> Option<usize> {
 /// Finds `whisper.dll`: explicit variable, next to the executable and the
 /// repository's development bundle.
 pub fn discover_whisper_dll() -> Option<PathBuf> {
-    if let Ok(explicit) = std::env::var("SEARSUB_WHISPER_DLL") {
+    if let Ok(explicit) = std::env::var("SNAPCUE_WHISPER_DLL") {
         let candidate = PathBuf::from(explicit);
         if candidate.is_file() {
             return Some(candidate);
@@ -1226,17 +1226,17 @@ pub fn discover_whisper_dll() -> Option<PathBuf> {
     None
 }
 
-/// Directory with Whisper GGML models, if it exists. If `SEARSUB_WHISPER_MODEL`
+/// Directory with Whisper GGML models, if it exists. If `SNAPCUE_WHISPER_MODEL`
 /// points to a file, its containing folder counts as the models directory.
 pub fn discover_model_dir() -> Option<PathBuf> {
-    if let Ok(explicit) = std::env::var("SEARSUB_WHISPER_MODEL") {
+    if let Ok(explicit) = std::env::var("SNAPCUE_WHISPER_MODEL") {
         if let Some(parent) = Path::new(&explicit).parent() {
             if parent.is_dir() && Path::new(&explicit).is_file() {
                 return Some(parent.to_path_buf());
             }
         }
     }
-    if let Ok(models) = searsub_platform::paths::models_dir() {
+    if let Ok(models) = snapcue_platform::paths::models_dir() {
         let path = models.join("whisper");
         if path.is_dir() {
             return Some(path);
@@ -1284,10 +1284,10 @@ pub fn list_models(dir: &Path) -> Vec<PathBuf> {
     models
 }
 
-/// Default model: `SEARSUB_WHISPER_MODEL` or the first `ggml-*.bin`
+/// Default model: `SNAPCUE_WHISPER_MODEL` or the first `ggml-*.bin`
 /// found (`ggml-tiny.bin`/`ggml-base.bin` are preferred by size).
 pub fn discover_model() -> Option<PathBuf> {
-    if let Ok(explicit) = std::env::var("SEARSUB_WHISPER_MODEL") {
+    if let Ok(explicit) = std::env::var("SNAPCUE_WHISPER_MODEL") {
         let candidate = PathBuf::from(explicit);
         if candidate.is_file() {
             return Some(candidate);
@@ -1306,10 +1306,10 @@ pub fn discover_model() -> Option<PathBuf> {
     models.into_iter().next()
 }
 
-/// Silero VAD model (`ggml-silero-*.bin`): `SEARSUB_WHISPER_VAD_MODEL` or the
+/// Silero VAD model (`ggml-silero-*.bin`): `SNAPCUE_WHISPER_VAD_MODEL` or the
 /// models directory.
 pub fn discover_vad_model() -> Option<PathBuf> {
-    if let Ok(explicit) = std::env::var("SEARSUB_WHISPER_VAD_MODEL") {
+    if let Ok(explicit) = std::env::var("SNAPCUE_WHISPER_VAD_MODEL") {
         let candidate = PathBuf::from(explicit);
         if candidate.is_file() {
             return Some(candidate);
@@ -1345,6 +1345,14 @@ pub fn to_mono_16k(samples: &[f32], channels: u16, sample_rate: u32) -> WhisperR
     if frames == 0 {
         return Ok(Vec::new());
     }
+    // At integer ratios the existing linear interpolator samples exactly
+    // the original frame. Mix just those frames, without a full-track buffer.
+    if sample_rate % SAMPLE_RATE == 0 {
+        let stride = (sample_rate / SAMPLE_RATE) as usize;
+        let output = ((frames as f64) / stride as f64).round() as usize;
+        return Ok(samples.chunks_exact(channels).step_by(stride).take(output)
+            .map(|channels| channels.iter().sum::<f32>() / channels.len() as f32).collect());
+    }
     // Mix to mono.
     let mono: Vec<f32> = if channels == 1 {
         samples.to_vec()
@@ -1359,7 +1367,7 @@ pub fn to_mono_16k(samples: &[f32], channels: u16, sample_rate: u32) -> WhisperR
     if sample_rate == SAMPLE_RATE {
         return Ok(mono);
     }
-    // Linear resampling (same rule as `searsub_media::resample`).
+    // Linear resampling (same rule as `snapcue_media::resample`).
     let out_frames = ((frames as f64) * (SAMPLE_RATE as f64) / (sample_rate as f64)).round() as usize;
     if out_frames == 0 {
         return Ok(Vec::new());
@@ -1400,3 +1408,157 @@ pub fn with_api<T>(body: impl FnOnce(&WhisperApi) -> T) -> WhisperResult<T> {
     Ok(body(api))
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mono_16k_downmixes_and_resamples() {
+        // 1 s stereo at 48 kHz with constant per-channel values: mix = 0.5.
+        let mut stereo = Vec::with_capacity(48_000 * 2);
+        for _ in 0..48_000 {
+            stereo.push(1.0);
+            stereo.push(0.0);
+        }
+        let mono = to_mono_16k(&stereo, 2, 48_000).unwrap();
+        assert_eq!(mono.len(), 16_000);
+        assert!(mono.iter().all(|sample| (*sample - 0.5).abs() < 1e-6));
+    }
+
+    #[test]
+    fn mono_16k_passes_through_16k_mono() {
+        let samples: Vec<f32> = (0..1000).map(|i| i as f32 / 1000.0).collect();
+        let out = to_mono_16k(&samples, 1, 16_000).unwrap();
+        assert_eq!(out, samples);
+        assert_eq!(duration_of(&out), Time(62_500));
+    }
+
+    #[test]
+    fn mono_16k_rejects_bad_input() {
+        assert!(to_mono_16k(&[0.0, 0.1, 0.2], 2, 16_000).is_err());
+        assert!(to_mono_16k(&[], 0, 16_000).is_err());
+        assert!(to_mono_16k(&[0.0], 1, 0).is_err());
+        assert!(to_mono_16k(&[], 1, 16_000).unwrap().is_empty());
+    }
+
+    #[test]
+    fn resample_preserves_a_ramp() {
+        // Ramp from 8 kHz → 16 kHz: twice the samples and the same slope.
+        let ramp: Vec<f32> = (0..800).map(|i| i as f32 / 800.0).collect();
+        let out = to_mono_16k(&ramp, 1, 8_000).unwrap();
+        assert_eq!(out.len(), 1600);
+        assert!((out[0] - 0.0).abs() < 1e-6);
+        assert!((out[1599] - ramp[799]).abs() < 0.01);
+    }
+
+    #[test]
+    fn params_defaults_match_whisper_cpp() {
+        let params = WhisperFullParams::default();
+        assert_eq!(params.n_max_text_ctx, 16384);
+        assert_eq!(params.greedy.best_of, 5);
+        assert_eq!(params.beam_search.beam_size, -1);
+        assert!(params.suppress_blank);
+        // `detect_language` means "detection only" in b5454: it is never enabled for
+        // transcribing (automatic language is requested with `language = nullptr`).
+        assert!(!params.detect_language);
+        assert!((params.temperature_inc - 0.2).abs() < 1e-6);
+        assert!((params.entropy_thold - 2.4).abs() < 1e-6);
+        // Struct size as expected by b5454 on x86_64.
+        assert_eq!(std::mem::size_of::<WhisperFullParams>(), 304);
+        assert_eq!(std::mem::size_of::<WhisperContextParams>(), 48);
+    }
+    #[test]
+    fn vad_options_resolve_and_defaults() {
+        assert!(!VadOptions::default().is_enabled());
+        assert!(!TranscribeOptions::default().vad.is_enabled());
+        assert!(VadOptions::silero().is_enabled());
+        assert!(matches!(
+            resolve_vad(&VadOptions::Energy(EnergyVadParams::default())).0,
+            EffectiveVad::Energy(_)
+        ));
+        assert!(matches!(resolve_vad(&VadOptions::Off).0, EffectiveVad::Off));
+        // A nonexistent Silero model is never passed to the DLL: it falls back to energy.
+        let bogus = VadOptions::Silero {
+            model: Some(PathBuf::from("Z:/no/existe/ggml-silero.bin")),
+            params: WhisperVadParams::whisper_defaults(),
+        };
+        let (effective, note) = resolve_vad(&bogus);
+        if discover_vad_model().is_none() {
+            assert!(matches!(effective, EffectiveVad::Energy(_)));
+            assert!(note.is_some());
+        }
+        let defaults = WhisperVadParams::whisper_defaults();
+        assert!((defaults.threshold - 0.5).abs() < 1e-6);
+        assert_eq!(defaults.min_speech_duration_ms, 250);
+        assert_eq!(defaults.min_silence_duration_ms, 100);
+        assert_eq!(defaults.speech_pad_ms, 30);
+        assert!((defaults.samples_overlap - 0.1).abs() < 1e-6);
+        assert!(defaults.max_speech_duration_s.is_finite());
+    }
+
+    #[test]
+    fn transcription_text_joins_segments() {
+        let transcription = Transcription {
+            language: Some("es".into()),
+            segments: vec![
+                WhisperSegment {
+                    start: Time::from_ms(0),
+                    end: Time::from_ms(1000),
+                    text: "  hola ".into(),
+                    confidence: 0.9,
+                    no_speech_prob: 0.01,
+                },
+                WhisperSegment {
+                    start: Time::from_ms(1000),
+                    end: Time::from_ms(2000),
+                    text: "mundo".into(),
+                    confidence: 0.8,
+                    no_speech_prob: 0.02,
+                },
+                WhisperSegment {
+                    start: Time::from_ms(2000),
+                    end: Time::from_ms(3000),
+                    text: "   ".into(),
+                    confidence: 1.0,
+                    no_speech_prob: 0.0,
+                },
+            ],
+        };
+        assert_eq!(transcription.text(), "hola\nmundo");
+        assert!(!transcription.is_empty());
+    }
+
+    #[test]
+    fn missing_dll_reports_path_and_fails() {
+        let err = WhisperApi::load(Path::new("Z:/no/existe/whisper.dll"))
+            .err()
+            .expect("no debe cargar una DLL inexistente");
+        assert!(matches!(err, WhisperError::DllLoad { .. }), "{err}");
+    }
+
+    #[test]
+    fn default_threads_are_physical_cores_capped_at_eight() {
+        let threads = default_threads();
+        assert!((1..=MAX_DEFAULT_THREADS as c_int).contains(&threads), "{threads}");
+        if let Some(cores) = physical_cores() {
+            assert!(cores >= 1);
+            assert_eq!(threads, cores.min(MAX_DEFAULT_THREADS) as c_int);
+        }
+    }
+
+    #[test]
+    fn list_models_filters_and_sorts() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("ggml-tiny.bin"), b"x").unwrap();
+        std::fs::write(dir.path().join("ggml-base.bin"), b"x").unwrap();
+        std::fs::write(dir.path().join("otro.bin"), b"x").unwrap();
+        std::fs::write(dir.path().join("ggml-x.txt"), b"x").unwrap();
+        let models = list_models(dir.path());
+        let names: Vec<String> = models
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec!["ggml-base.bin", "ggml-tiny.bin"]);
+        assert!(list_models(Path::new("Z:/no/existe")).is_empty());
+    }
+}

@@ -7,8 +7,8 @@
 //! `ch_ppocr_det`/`ch_ppocr_rec`, with the same thresholds; the
 //! boxes are axis-aligned (suitable for horizontal subtitles).
 //!
-//! Model discovery: `SEARSUB_OCR_MODELS_DIR`, then
-//! `%LOCALAPPDATA%/SearSubAI/models/ppocrv5`, next to the executable, and
+//! Model discovery: `SNAPCUE_OCR_MODELS_DIR`, then
+//! `%LOCALAPPDATA%/SnapCue/models/ppocrv5`, next to the executable, and
 //! finally the development checkout (`runtime/downloads/ppocrv5`).
 
 mod det;
@@ -19,7 +19,7 @@ pub use image::ColorImage;
 
 use det::DetBox;
 use ort::session::Session;
-use searsub_contracts::{t, tf, OcrItem, OcrResult};
+use snapcue_contracts::{t, tf, OcrItem, OcrResult};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -45,7 +45,7 @@ impl std::fmt::Display for OcrError {
                 f,
                 "{}",
                 tf!(
-                    "modelos PP-OCRv5 incompletos en {dir} (falta {name}); ejecute scripts/fetch-ppocrv5.ps1 o defina SEARSUB_OCR_MODELS_DIR",
+                    "modelos PP-OCRv5 incompletos en {dir} (falta {name}); ejecute scripts/fetch-ppocrv5.ps1 o defina SNAPCUE_OCR_MODELS_DIR",
                     dir = dir.display(),
                     name = name
                 )
@@ -97,13 +97,13 @@ fn environment() -> Result<&'static ort::environment::Environment, OcrError> {
 /// Models directory: environment variable, application data, next to
 /// the executable or the development checkout.
 pub fn discover_models_dir() -> Option<PathBuf> {
-    if let Some(explicit) = std::env::var_os("SEARSUB_OCR_MODELS_DIR") {
+    if let Some(explicit) = std::env::var_os("SNAPCUE_OCR_MODELS_DIR") {
         let path = PathBuf::from(explicit);
         if path.join(DET_FILE).is_file() {
             return Some(path);
         }
     }
-    if let Ok(models) = searsub_platform::paths::models_dir() {
+    if let Ok(models) = snapcue_platform::paths::models_dir() {
         let path = models.join(MODELS_SUBDIR);
         if path.join(DET_FILE).is_file() {
             return Some(path);
@@ -218,8 +218,47 @@ impl PpOcr {
         }
         let boxes = det::postprocess(prob, width, height, image.width, image.height);
 
+        drop(outputs);
+        self.read_boxes(image, &boxes)
+    }
+
+    /// Subtitle pictures already separate foreground and transparent pixels.
+    /// A tightly cropped line may fill the detector's receptive field. In that
+    /// case read its ink bounds directly, preserving gaps between rows.
+    pub fn recognize_bitmap(&mut self, image: &ColorImage) -> Result<OcrResult, OcrError> {
+        let result = self.recognize(image)?;
+        let mean = |res: &OcrResult| -> f32 {
+            res.items.iter().map(|i| i.confidence).sum::<f32>() / res.items.len().max(1) as f32
+        };
+        if mean(&result) >= 0.85 { return Ok(result); }
+        let mut boxes = Vec::<DetBox>::new();
+        for (y, row) in image.rgb.chunks_exact(image.width as usize * 3).enumerate() {
+            let ink = |p: &[u8]| p.iter().any(|&v| v > 16);
+            let Some(l) = row.chunks_exact(3).position(ink) else { continue };
+            let r = row.chunks_exact(3).rposition(ink).unwrap_or(l) + 1;
+            if let Some(b) = boxes.last_mut().filter(|b| y as f32 <= b.y1 + 4.) {
+                b.x0 = b.x0.min(l as f32);
+                b.x1 = b.x1.max(r as f32);
+                b.y1 = (y + 1) as f32;
+            } else if boxes.len() < 64 {
+                boxes.push(DetBox {x0:l as f32, x1:r as f32,y0:y as f32,y1:(y+1) as f32,score:1.0});
+            }
+        }
+        boxes.retain(|b| b.y1-b.y0>=4. && b.x1-b.x0>=4.);
+        for b in &mut boxes {
+            let margin = ((b.y1-b.y0)*0.12).ceil();
+            b.x0 -= margin;
+            b.x1 += margin;
+            b.y0 -= margin;
+            b.y1 += margin;
+        }
+        let lines = self.read_boxes(image, &boxes)?;
+        Ok(if mean(&lines) > mean(&result) { lines } else { result })
+    }
+
+    fn read_boxes(&mut self, image: &ColorImage, boxes: &[DetBox]) -> Result<OcrResult, OcrError> {
         let mut items = Vec::new();
-        for b in &boxes {
+        for b in boxes {
             let (x0, y0, x1, y1) = clip_box(b, image);
             if x0 >= x1 || y0 >= y1 {
                 continue;

@@ -2,7 +2,7 @@
 //! (rename, duplicate, delete with reassignment, move, import). Pure logic, no UI.
 
 use super::styles::STYLE_FORMAT;
-use searsub_contracts::{AssSection, Document, Result, error, t, tf};
+use snapcue_contracts::{AssSection, Document, Result, error, t, tf};
 
 /// ASS color with alpha. `a = 0` is opaque (as in ASS).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -468,3 +468,133 @@ pub fn import_styles(doc: &mut Document, other: &[StyleDef], policy: ConflictPol
     report
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use snapcue_contracts::SubtitleLine;
+
+    fn doc() -> Document {
+        let mut doc = Document::default();
+        doc.sections = vec![AssSection {
+            name: "V4+ Styles".into(),
+            lines: vec![
+                format!("Format: {STYLE_FORMAT}"),
+                "Style: Default,Arial,48,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,0,0,0,0,100,100,0,0,1,2,1,2,20,20,30,1".into(),
+                "Style: Sign,Impact,60,&H0000FFFF,&H000000FF,&H00101010,&H00000000,-1,0,0,0,90,110,2,15,1,3,0,8,10,10,15,0".into(),
+            ],
+        }];
+        let mk = |id, style: &str, text: &str| SubtitleLine { id, style: style.into(), text: text.into(), ..SubtitleLine::default() };
+        doc.lines = vec![mk(1, "Default", "Hola"), mk(2, "Sign", r"{\rSign}Cartel"), mk(3, "Sign", r"{\r}x"), mk(4, "Default", r"{\rSigns}y")];
+        doc
+    }
+
+    #[test]
+    fn colors_parse_every_notation_and_format_back() {
+        assert_eq!(parse_ass_color("&H00FFFFFF"), Some(AssColor::WHITE));
+        assert_eq!(parse_ass_color("&H80000000"), Some(AssColor { a: 0x80, b: 0, g: 0, r: 0 }));
+        assert_eq!(parse_ass_color("&HFF&"), Some(AssColor { a: 0, b: 0, g: 0, r: 255 }));
+        assert_eq!(parse_ass_color("&H0000ff&"), Some(AssColor { a: 0, b: 0, g: 0, r: 255 }));
+        assert_eq!(parse_ass_color("$00FF0000"), Some(AssColor { a: 0, b: 255, g: 0, r: 0 }));
+        assert_eq!(parse_ass_color("16777215"), Some(AssColor::WHITE));
+        assert_eq!(parse_ass_color("rojo"), None);
+        assert_eq!(parse_ass_color("&H123456789&"), None, "más de 8 dígitos");
+        assert_eq!(format_ass_color(AssColor { a: 0x80, b: 1, g: 2, r: 3 }), "&H80010203");
+        assert_eq!(format_ass_override(AssColor { a: 0, b: 1, g: 2, r: 3 }), "&H010203&");
+    }
+
+    #[test]
+    fn a_style_line_round_trips_without_loss() {
+        let format = default_style_format();
+        for line in styles_of(&doc()).iter().map(|s| s.to_line(&format)) {
+            let again = StyleDef::parse(&line, &format).unwrap();
+            assert_eq!(again.to_line(&format), line);
+        }
+        let sign = styles_of(&doc()).into_iter().find(|s| s.name == "Sign").unwrap();
+        assert_eq!((sign.fontsize, sign.bold, sign.scale_x, sign.scale_y, sign.angle), (60.0, true, 90.0, 110.0, 15.0));
+        assert_eq!((sign.alignment, sign.margin_l, sign.margin_v, sign.encoding), (8, 10, 15, 0));
+        assert_eq!(sign.primary, AssColor::rgb(255, 255, 0));
+        assert_eq!(sign.to_line(&format), "Sign,Impact,60,&H0000FFFF,&H000000FF,&H00101010,&H00000000,-1,0,0,0,90,110,2,15,1,3,0,8,10,10,15,0");
+    }
+
+    #[test]
+    fn parsing_respects_a_custom_format_order_and_rejects_nameless_styles() {
+        let format: Vec<String> = ["Fontname", "Name", "Fontsize"].iter().map(|s| s.to_string()).collect();
+        let style = StyleDef::parse("Verdana, Titulo ,33", &format).unwrap();
+        assert_eq!((style.name.as_str(), style.fontname.as_str(), style.fontsize), ("Titulo", "Verdana", 33.0));
+        assert!(StyleDef::parse("Verdana,,33", &format).is_err());
+        assert_eq!(style.to_line(&format), "Verdana,Titulo,33");
+    }
+
+    #[test]
+    fn default_style_is_the_documented_one() {
+        let s = StyleDef::default_style();
+        assert_eq!((s.name.as_str(), s.fontname.as_str(), s.fontsize, s.alignment), ("Default", "Arial", 48.0, 2));
+        assert_eq!((s.outline, s.shadow, s.margin_l, s.margin_r, s.margin_v), (2.0, 1.0, 20, 20, 30));
+    }
+
+    #[test]
+    fn rename_updates_the_lines_and_the_style_resets() {
+        let mut d = doc();
+        let changed = rename_style(&mut d, "Sign", "Cartel").unwrap();
+        assert_eq!(changed, 2, "las dos líneas que usan el estilo (una además lleva \\rSign)");
+        assert_eq!(d.lines[1].style, "Cartel");
+        assert_eq!(d.lines[1].text, r"{\rCartel}Cartel");
+        assert_eq!(d.lines[2].text, r"{\r}x", "un reinicio sin nombre no se toca");
+        assert_eq!(d.lines[3].text, r"{\rSigns}y", "otro estilo con el mismo prefijo no se toca");
+        assert!(styles_of(&d).iter().any(|s| s.name == "Cartel"));
+        assert!(rename_style(&mut d, "Cartel", "default").is_err(), "choca con otro (sin distinguir mayúsculas)");
+        assert!(rename_style(&mut d, "Nada", "X").is_err());
+        assert!(rename_style(&mut d, "Cartel", "A,B").is_err());
+        // Changing only the case of the same style is valid.
+        assert!(rename_style(&mut d, "Cartel", "CARTEL").is_ok());
+    }
+
+    #[test]
+    fn duplicates_get_unique_names() {
+        let mut d = doc();
+        assert_eq!(duplicate_style(&mut d, "Default").unwrap(), "Default copy");
+        assert_eq!(duplicate_style(&mut d, "Default").unwrap(), "Default copy 2");
+        assert_eq!(duplicate_style(&mut d, "default copy").unwrap(), "Default copy copy");
+        assert_eq!(styles_of(&d).len(), 5);
+        assert!(duplicate_style(&mut d, "Nada").is_err());
+        assert_eq!(styles_of(&d).iter().find(|s| s.name == "Default copy").unwrap().fontsize, 48.0);
+    }
+
+    #[test]
+    fn deleting_reassigns_the_lines() {
+        let mut d = doc();
+        assert_eq!(style_usage(&d, "Sign"), 2);
+        assert_eq!(delete_style_reassign(&mut d, "Sign", "Default").unwrap(), 2);
+        assert_eq!(style_usage(&d, "Default"), 4);
+        assert!(styles_of(&d).iter().all(|s| s.name != "Sign"));
+        assert!(delete_style_reassign(&mut d, "Default", "Default").is_err());
+        assert!(delete_style_reassign(&mut d, "Default", "Nada").is_err());
+    }
+
+    #[test]
+    fn styles_can_be_reordered() {
+        let mut d = doc();
+        move_style(&mut d, "Sign", 0).unwrap();
+        assert_eq!(styles_of(&d).iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Sign", "Default"]);
+        move_style(&mut d, "Sign", 99).unwrap();
+        assert_eq!(styles_of(&d).iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Default", "Sign"]);
+        assert!(move_style(&mut d, "Nada", 0).is_err());
+    }
+
+    #[test]
+    fn importing_follows_the_conflict_policy() {
+        let mut other = StyleDef::default_style();
+        other.fontsize = 99.0;
+        let fresh = StyleDef { name: "Nuevo".into(), ..StyleDef::default_style() };
+        let mut d = doc();
+        let skip = import_styles(&mut d, &[other.clone(), fresh.clone()], ConflictPolicy::Skip);
+        assert_eq!((skip.added.as_slice(), skip.skipped.as_slice()), (&["Nuevo".to_owned()][..], &["Default".to_owned()][..]));
+        assert_eq!(styles_of(&d)[0].fontsize, 48.0);
+        let over = import_styles(&mut d, &[other.clone()], ConflictPolicy::Overwrite);
+        assert_eq!(over.overwritten, ["Default"]);
+        assert_eq!(styles_of(&d)[0].fontsize, 99.0);
+        let renamed = import_styles(&mut d, &[other], ConflictPolicy::Rename);
+        assert_eq!(renamed.renamed, [("Default".to_owned(), "Default copy".to_owned())]);
+        assert_eq!(styles_of(&d).len(), 4);
+    }
+}

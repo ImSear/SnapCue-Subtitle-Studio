@@ -1,13 +1,19 @@
 [package]
-name = "searsub-hwdec"
+name = "snapcue-hwdec"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 build = "build.rs"
 
 [dependencies]
-searsub-contracts.workspace = true
+snapcue-contracts.workspace = true
 thiserror.workspace = true
 
 [build-dependencies]
 cc = "1"
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[target.'cfg(windows)'.dev-dependencies]
+windows = { workspace = true, features = ["Win32_System_Threading"] }

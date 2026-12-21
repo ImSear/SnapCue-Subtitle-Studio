@@ -73,5 +73,5 @@ if ($Vad) {
     $url = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/$file"
     $dest = Join-Path $Out $file
     Get-Model $file $url $dest $known $Model
-    Write-Host "The application looks for it in SEARSUB_WHISPER_MODEL, in %LOCALAPPDATA%\SearSubAI\models\whisper and in runtime\downloads\whisper-models."
+    Write-Host "The application looks for it in SNAPCUE_WHISPER_MODEL, in %LOCALAPPDATA%\SnapCue\models\whisper and in runtime\downloads\whisper-models."
 }

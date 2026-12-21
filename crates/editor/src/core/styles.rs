@@ -1,4 +1,4 @@
-use searsub_contracts::{AssSection, Result, SubtitleLine, error, t, tf};
+use snapcue_contracts::{AssSection, Result, SubtitleLine, error, t, tf};
 use std::cmp::Ordering;
 
 pub const STYLE_FORMAT: &str = "Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding";
@@ -60,6 +60,38 @@ pub fn remove_style(sections: &mut [AssSection], name: &str) -> Result<()> {
         }
     }
     Err(error(tf!("No existe el estilo «{name}»", name = name)))
+}
+
+#[cfg(test)]
+mod style_tests {
+    use super::*;
+
+    fn sections() -> Vec<AssSection> {
+        vec![AssSection {
+            name: "V4+ Styles".into(),
+            lines: vec![
+                format!("Format: {STYLE_FORMAT}"),
+                "Style: Default,Arial,48,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,0,0,0,0,100,100,0,0,1,2,1,2,20,20,30,1".into(),
+                "Style: Cartel,Arial,40,&H0000D7FF,&H000000FF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,2,1,8,20,20,30,1".into(),
+            ],
+        }]
+    }
+
+    #[test]
+    fn style_lines_lists_every_style_without_the_prefix() {
+        let lines = style_lines(&sections());
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].starts_with("Default,Arial,48"));
+        assert!(lines[1].starts_with("Cartel,"));
+    }
+
+    #[test]
+    fn remove_style_deletes_only_that_style() {
+        let mut s = sections();
+        remove_style(&mut s, "cartel").unwrap();
+        assert_eq!(style_names(&s), vec!["Default".to_string()]);
+        assert!(remove_style(&mut s, "Cartel").is_err());
+    }
 }
 
 /// Column by which the document's lines can be sorted.

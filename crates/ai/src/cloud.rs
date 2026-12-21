@@ -2,16 +2,16 @@
 //! (translation), with a job queue, cancellation, retries and progress.
 //!
 //! - The transport is real `reqwest`; the `base_url` is configurable and the
-//!   tests (and `searsub --cloud-selftest`) point at [`crate::mock_http`],
+//!   tests (and `snapcue --cloud-selftest`) point at [`crate::mock_http`],
 //!   a local server: the full client is exercised —headers, JSON,
 //!   retries, model fallback and errors— without calling Google or DeepL.
 //! - The keys live in the Windows credential store
-//!   (`searsub_platform::secrets`) or, for development, in `GEMINI_API_KEY` /
+//!   (`snapcue_platform::secrets`) or, for development, in `GEMINI_API_KEY` /
 //!   `DEEPL_API_KEY`. They are never written to logs or the repository.
 
 use crate::gemini::{parse_fixed_terms, FixedTerms};
 use base64::Engine;
-use searsub_contracts::{t, tf, Cancellation};
+use snapcue_contracts::{t, tf, Cancellation};
 use std::{
     collections::HashMap,
     sync::{
@@ -30,9 +30,9 @@ pub const GEMINI_DEFAULT_MODEL: &str = "gemini-2.5-flash";
 /// Fallback models if the primary one no longer exists.
 pub const GEMINI_FALLBACK_MODELS: &[&str] = &["gemini-2.0-flash", "gemini-1.5-flash"];
 /// Gemini key credential in the Windows store.
-pub const GEMINI_SECRET: &str = "searsub/gemini-api-key";
+pub const GEMINI_SECRET: &str = "snapcue/gemini-api-key";
 /// DeepL key credential in the Windows store.
-pub const DEEPL_SECRET: &str = "searsub/deepl-api-key";
+pub const DEEPL_SECRET: &str = "snapcue/deepl-api-key";
 
 /// Default prompt (SearOCR's): asks for Chinese text + Spanish translation
 /// in the format understood by [`parse_fixed_terms`].
@@ -113,7 +113,7 @@ impl Default for RetryPolicy {
 
 /// Reads a key from the Windows credential store or the environment.
 fn secret_or_env(secret: &str, env: &str) -> Option<String> {
-    if let Ok(Some(value)) = searsub_platform::secrets::read_secret(secret) {
+    if let Ok(Some(value)) = snapcue_platform::secrets::read_secret(secret) {
         let value = value.trim().to_owned();
         if !value.is_empty() {
             return Some(value);
@@ -610,7 +610,7 @@ impl CloudQueue {
         let worker_queued = Arc::clone(&queued);
         let worker_running = Arc::clone(&running);
         let _ = std::thread::Builder::new()
-            .name("searsub-cloud".to_owned())
+            .name("snapcue-cloud".to_owned())
             .spawn(move || {
                 while let Ok(job) = job_rx.recv() {
                     worker_queued.fetch_sub(1, Ordering::Relaxed);
@@ -648,6 +648,7 @@ impl CloudQueue {
                     if outcome_tx.send(outcome).is_err() {
                         break;
                     }
+                    snapcue_contracts::wake::wake();
                 }
             });
         Self {
@@ -865,3 +866,281 @@ pub fn self_test() -> Result<Vec<String>, String> {
     Ok(lines)
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mock_http::{MockResponse, MockServer};
+
+    fn fast_retry() -> RetryPolicy {
+        RetryPolicy {
+            attempts: 3,
+            delay: Duration::from_millis(10),
+        }
+    }
+
+    fn gemini_ok_body() -> String {
+        r#"{"candidates":[{"content":{"parts":[{"text":"Número de imagen: 1\nVersión Solo China con formato:\n你好 \\N{\\fs40} 世界\nTraducción:\nHola \\N{\\fs40} Mundo"}]}}]}"#.to_owned()
+    }
+
+    #[test]
+    fn gemini_sends_image_and_parses_chinese_and_translation() {
+        let server = MockServer::start(vec![MockResponse::json(gemini_ok_body())]).expect("mock");
+        let client = GeminiClient::new("clave", server.base_url(), Some("gemini-2.5-flash"))
+            .with_retry(fast_retry());
+        let cancel = Cancellation::default();
+        let terms = client
+            .analyze_png(b"png", DEFAULT_GEMINI_PROMPT, &cancel)
+            .expect("analizar");
+        assert_eq!(terms.chinese, "你好 \\N {\\fs40} 世界");
+        assert_eq!(terms.translation, "Hola \\N {\\fs40} Mundo");
+
+        let requests = server.requests();
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].path.ends_with("/v1beta/models/gemini-2.5-flash:generateContent"));
+        assert_eq!(requests[0].header("x-goog-api-key"), Some("clave"));
+        let body: serde_json::Value = serde_json::from_str(&requests[0].body).expect("json");
+        let parts = body["contents"][0]["parts"].as_array().expect("parts");
+        assert_eq!(parts[0]["text"], DEFAULT_GEMINI_PROMPT);
+        assert_eq!(parts[1]["inline_data"]["mime_type"], "image/png");
+        assert_eq!(
+            parts[1]["inline_data"]["data"],
+            base64::engine::general_purpose::STANDARD.encode(b"png")
+        );
+    }
+
+    #[test]
+    fn gemini_falls_back_when_the_model_is_gone() {
+        let server = MockServer::start(vec![
+            MockResponse::status(
+                404,
+                r#"{"error":{"message":"models/gemini-2.5-flash is not found"}}"#,
+            ),
+            MockResponse::json(gemini_ok_body()),
+        ])
+        .expect("mock");
+        let client =
+            GeminiClient::new("clave", server.base_url(), None).with_retry(fast_retry());
+        assert_eq!(client.models()[0], "gemini-2.5-flash");
+        assert!(client.models().len() >= 2, "hay modelos alternativos");
+        let cancel = Cancellation::default();
+        let terms = client
+            .analyze_png(b"png", DEFAULT_GEMINI_PROMPT, &cancel)
+            .expect("analizar con fallback");
+        assert!(!terms.chinese.is_empty());
+        let requests = server.requests();
+        assert_eq!(requests.len(), 2);
+        assert!(requests[0].path.contains("gemini-2.5-flash"));
+        assert!(requests[1].path.contains(client.models()[1].as_str()));
+    }
+
+    #[test]
+    fn gemini_retries_quota_and_then_succeeds() {
+        let server = MockServer::start(vec![
+            MockResponse::status(429, r#"{"error":{"message":"quota exceeded"}}"#),
+            MockResponse::json(gemini_ok_body()),
+        ])
+        .expect("mock");
+        let client =
+            GeminiClient::new("clave", server.base_url(), None).with_retry(fast_retry());
+        let cancel = Cancellation::default();
+        client
+            .analyze_png(b"png", DEFAULT_GEMINI_PROMPT, &cancel)
+            .expect("tras reintento");
+        assert_eq!(server.request_count(), 2);
+    }
+
+    #[test]
+    fn gemini_rejects_bad_key_without_retrying() {
+        let server = MockServer::start(vec![MockResponse::status(
+            403,
+            r#"{"error":{"message":"API key not valid"}}"#,
+        )])
+        .expect("mock");
+        let client =
+            GeminiClient::new("clave", server.base_url(), None).with_retry(fast_retry());
+        let cancel = Cancellation::default();
+        let error = client
+            .analyze_png(b"png", DEFAULT_GEMINI_PROMPT, &cancel)
+            .expect_err("clave inválida");
+        assert!(matches!(error, CloudError::Auth(_)), "{error}");
+        assert_eq!(server.request_count(), 1, "sin reintentos para 403");
+    }
+
+    #[test]
+    fn deepl_translates_and_skips_texts_already_in_target() {
+        let server = MockServer::start(vec![MockResponse::json(
+            r#"{"translations":[{"detected_source_language":"ZH","text":"Hola mundo"},{"detected_source_language":"ES","text":"Ya en español"}]}"#,
+        )])
+        .expect("mock");
+        let client = DeepLClient::new("clave", format!("{}/v2/translate", server.base_url()))
+            .with_retry(fast_retry());
+        let cancel = Cancellation::default();
+        let texts = vec!["你好世界".to_owned(), "Ya en español".to_owned()];
+        let translated = client.translate(&texts, "es", &cancel).expect("traducir");
+        assert_eq!(translated, vec![Some("Hola mundo".to_owned()), None]);
+
+        let requests = server.requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(
+            requests[0].header("authorization"),
+            Some("DeepL-Auth-Key clave")
+        );
+        assert!(requests[0].body.contains("target_lang=ES"));
+        assert!(requests[0]
+            .body
+            .contains("text=%E4%BD%A0%E5%A5%BD%E4%B8%96%E7%95%8C"));
+        assert!(requests[0].body.contains("text=Ya+en+espa%C3%B1ol"));
+    }
+
+    #[test]
+    fn deepl_retries_server_errors_and_then_fails() {
+        let server = MockServer::start(vec![
+            MockResponse::status(500, "boom"),
+            MockResponse::status(500, "boom"),
+            MockResponse::status(500, "boom"),
+        ])
+        .expect("mock");
+        let client = DeepLClient::new("clave", format!("{}/v2/translate", server.base_url()))
+            .with_retry(fast_retry());
+        let cancel = Cancellation::default();
+        let result = client.translate(&["hola".to_owned()], "ES", &cancel);
+        match &result {
+            Err(CloudError::Http { status: 500, .. }) => {}
+            other => panic!(
+                "se esperaba HTTP 500 y llegó {other:?}; eventos: {:?}",
+                server.events()
+            ),
+        }
+        assert_eq!(
+            server.request_count(),
+            3,
+            "agota los reintentos; eventos: {:?}",
+            server.events()
+        );
+    }
+
+    #[test]
+    fn queue_runs_jobs_and_reports_outcomes_with_context() {
+        let server = MockServer::start(vec![
+            MockResponse::json(gemini_ok_body()),
+            MockResponse::json(
+                r#"{"translations":[{"detected_source_language":"ZH","text":"Hola"}]}"#,
+            ),
+        ])
+        .expect("mock");
+        let config = CloudConfig {
+            gemini_key: Some("clave".to_owned()),
+            gemini_base_url: Some(server.base_url()),
+            deepl_key: Some("clave".to_owned()),
+            deepl_base_url: Some(format!("{}/v2/translate", server.base_url())),
+            retry: fast_retry(),
+            ..CloudConfig::default()
+        };
+        let mut queue = CloudQueue::from_config(config);
+        assert_eq!(
+            queue.availability(),
+            CloudAvailability {
+                gemini: true,
+                deepl: true
+            }
+        );
+        let gemini_id = queue.submit_gemini(b"png".to_vec(), 7).expect("gemini");
+        let deepl_id = queue
+            .submit_deepl(vec!["你好".to_owned()], "ES", 7)
+            .expect("deepl");
+        assert_ne!(gemini_id, deepl_id);
+        assert_eq!(queue.pending(), 2);
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let mut outcomes = Vec::new();
+        while outcomes.len() < 2 && std::time::Instant::now() < deadline {
+            outcomes.extend(queue.poll());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(outcomes.len(), 2, "dos resultados");
+        assert_eq!(queue.pending(), 0);
+        let gemini = outcomes
+            .iter()
+            .find(|outcome| outcome.kind == CloudKind::Gemini)
+            .expect("gemini");
+        assert_eq!(gemini.id, gemini_id);
+        assert_eq!(gemini.context, 7);
+        match &gemini.result {
+            Ok(CloudResult::FixedTerms(terms)) => {
+                assert_eq!(terms.translation, "Hola \\N {\\fs40} Mundo")
+            }
+            other => panic!("resultado inesperado: {other:?}"),
+        }
+        let deepl = outcomes
+            .iter()
+            .find(|outcome| outcome.kind == CloudKind::DeepL)
+            .expect("deepl");
+        assert_eq!(deepl.id, deepl_id);
+        assert_eq!(
+            deepl.result,
+            Ok(CloudResult::Translations(vec![Some("Hola".to_owned())]))
+        );
+    }
+
+    #[test]
+    fn queue_cancel_stops_a_queued_job() {
+        let server = MockServer::start(vec![
+            MockResponse::json(gemini_ok_body()).delayed(Duration::from_millis(400)),
+        ])
+        .expect("mock");
+        let config = CloudConfig {
+            gemini_key: Some("clave".to_owned()),
+            gemini_base_url: Some(server.base_url()),
+            retry: fast_retry(),
+            ..CloudConfig::default()
+        };
+        let mut queue = CloudQueue::from_config(config);
+        let first = queue.submit_gemini(b"png".to_vec(), 1).expect("primero");
+        std::thread::sleep(Duration::from_millis(50));
+        let second = queue.submit_gemini(b"png".to_vec(), 1).expect("segundo");
+        assert!(queue.cancel(second), "cancelar el encolado");
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let mut outcomes = Vec::new();
+        while outcomes.len() < 2 && std::time::Instant::now() < deadline {
+            outcomes.extend(queue.poll());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(outcomes.len(), 2);
+        let first = outcomes.iter().find(|o| o.id == first).expect("primero");
+        assert!(first.result.is_ok());
+        let second = outcomes.iter().find(|o| o.id == second).expect("segundo");
+        assert!(
+            matches!(&second.result, Err(message) if message.contains("cancelado")),
+            "{:?}",
+            second.result
+        );
+        assert_eq!(server.request_count(), 1, "el cancelado no llega a la red");
+    }
+
+    #[test]
+    fn queue_without_keys_rejects_submissions_with_clear_message() {
+        let mut queue = CloudQueue::from_config(CloudConfig::default());
+        assert_eq!(
+            queue.availability(),
+            CloudAvailability {
+                gemini: false,
+                deepl: false
+            }
+        );
+        let error = queue.submit_gemini(b"png".to_vec(), 1).expect_err("sin clave");
+        assert!(error.contains("Gemini"), "{error}");
+        let error = queue
+            .submit_deepl(vec!["hola".to_owned()], "ES", 1)
+            .expect_err("sin clave");
+        assert!(error.contains("DeepL"), "{error}");
+    }
+
+    #[test]
+    fn self_test_exercises_both_clients_against_the_local_server() {
+        let lines = self_test().expect("verificación local");
+        assert_eq!(lines.len(), 3);
+        assert!(lines[0].contains("gemini"));
+        assert!(lines[1].contains("deepl"));
+    }
+}

@@ -1,7 +1,7 @@
 # Translating the SnapCue interface (Spanish → English)
 
 Every user-visible string in the code is written in **Spanish** and wrapped in a macro. English is looked up in a
-dictionary at run time (`crates/searsub/src/i18n/`). When an entry is missing the Spanish text is shown, so nothing breaks.
+dictionary at run time (`crates/snapcue/src/i18n/`). When an entry is missing the Spanish text is shown, so nothing breaks.
 
 ## The two macros
 
@@ -19,7 +19,7 @@ self.status = tf!("Línea {id} insertada", id = id);   // text with placeholders
 
 ## The dictionary
 
-`crates/searsub/src/i18n/shards/en_<area>.rs`, one entry per distinct Spanish text:
+`crates/snapcue/src/i18n/shards/en_<area>.rs`, one entry per distinct Spanish text:
 
 ```rust
 pub const PAIRS: &[(&str, &str)] = &[
@@ -59,19 +59,19 @@ dialog text, status-bar messages (`self.status = …`, `say(kind, …)`), toast 
 3. Plurals like `"{n} línea(s)"` keep the `(s)` style in English: `"{n} line(s)"`.
 4. The same Spanish text always gets the same English text (the dictionary is keyed by Spanish).
 5. Existing GUI tests click on Spanish texts (`ui.click("Cerrar")`); the test harness forces Spanish, so tests keep working.
-6. Verify before finishing: `cargo test -p searsub --lib i18n` (every `t!`/`tf!` literal must have an entry, placeholders must
-   match) and `cargo test -p searsub --lib` (nothing else may break).
+6. Verify before finishing: `cargo test -p snapcue --lib i18n` (every `t!`/`tf!` literal must have an entry, placeholders must
+   match) and `cargo test -p snapcue --lib` (nothing else may break).
 
 ## Lower crates (ai, editor, automation, platform, media, render, app, storage, hwdec, contracts)
 
-Messages that can reach the user from the lower crates use the **same macros**, from `searsub_contracts`:
+Messages that can reach the user from the lower crates use the **same macros**, from `snapcue_contracts`:
 
 ```rust
-use searsub_contracts::{t, tf};
+use snapcue_contracts::{t, tf};
 Err(error(tf!("No se pudo leer {path}: {e}", path = path.display(), e = e)))
 ```
 
-* They return a `String` (unlike `searsub::t!`, which returns `&str`). Until the application registers its translator,
+* They return a `String` (unlike `snapcue::t!`, which returns `&str`). Until the application registers its translator,
   and in the unit tests of those crates, the Spanish text is returned unchanged, so existing tests keep passing.
 * The English entries go in the shard named in your task; the dictionary test scans **every** crate under `crates/`.
 * `thiserror` `#[error("...")]` attributes cannot call a macro: replace the derive by a manual `Display` impl when the text

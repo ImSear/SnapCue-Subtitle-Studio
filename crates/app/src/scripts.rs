@@ -13,8 +13,8 @@
 //!   [`crate::AutomationQueue`].
 
 use crate::automation::RunRequest;
-use searsub_automation::LuaAutomationHost;
-use searsub_contracts::{error, AutomationEntry, AutomationHost, Cancellation, Document, Result};
+use snapcue_automation::LuaAutomationHost;
+use snapcue_contracts::{error, AutomationEntry, AutomationHost, Cancellation, Document, Result};
 use std::path::{Path, PathBuf};
 
 /// A loaded script with its declared entries.

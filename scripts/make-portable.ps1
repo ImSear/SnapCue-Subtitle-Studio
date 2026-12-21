@@ -10,7 +10,8 @@
 param(
     [string]$Out = "dist\SnapCue-portable",
     [string]$Profile = "release",
-    [switch]$SelfTest
+    [switch]$SelfTest,
+    [switch]$IncludeQc
 )
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
@@ -101,9 +102,11 @@ if ($SelfTest) {
 Push-Location $root
 try {
     $target = Resolve-PortableTarget -Root $root -Out $Out
-    $exe = "target\$Profile\snapcue.exe"
+    $cargoTarget = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { "target" }
+    $binDir = Join-Path $cargoTarget $Profile
+    $exe = Join-Path $binDir "snapcue.exe"
     if (-not (Test-Path -LiteralPath $exe)) {
-        throw "missing $exe (build with: cargo build --release -p searsub)"
+        throw "missing $exe (build with: cargo build --release -p snapcue)"
     }
     $ffms2 = "runtime\downloads\ffms2-5.0-msvc\x64\ffms2.dll"
     if (-not (Test-Path -LiteralPath $ffms2)) {
@@ -125,11 +128,39 @@ try {
     New-Item -ItemType Directory -Path $staging | Out-Null
     try {
         Copy-Item -LiteralPath $exe -Destination $staging
+        if ($IncludeQc) {
+            $qc = Join-Path $binDir "snapcue-qc.exe"
+            if (!(Test-Path -LiteralPath $qc -PathType Leaf)) { throw "missing $qc (build with: cargo build --release -p snapcue-qc)" }
+            Copy-Item -LiteralPath $qc -Destination $staging
+            $sub = Join-Path $binDir "snapcue-sub.exe"
+            if (Test-Path -LiteralPath $sub -PathType Leaf) {
+                Copy-Item -LiteralPath $sub -Destination $staging
+            }
+        }
         Copy-Item -LiteralPath $ffms2 -Destination $staging
         Copy-Item -Path "$libass\x64\*.dll" -Destination $staging
 
-        # GPU playback: FFmpeg DLLs (LGPL, shared) and their license. Optional: without them the application still
-        # starts (deferred loading) and uses only FFMS2.
+        # Use the DirectML build supplied by ort-sys and the redistributable
+        # runtime from the build tools, even on PCs with no developer tools.
+        $directML = Join-Path $binDir "DirectML.dll"
+        if (Test-Path -LiteralPath $directML) {
+            Copy-Item -LiteralPath $directML -Destination $staging
+        }
+        $vswhere = Join-Path ([Environment]::GetFolderPath("ProgramFilesX86")) "Microsoft Visual Studio\Installer\vswhere.exe"
+        $crt = if (Test-Path -LiteralPath $vswhere) {
+            & $vswhere -latest -products '*' -find 'VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT\msvcp140.dll' |
+                Sort-Object -Descending | Select-Object -First 1
+        }
+        if ($crt) {
+            $crtDir = Split-Path -Parent $crt
+            foreach ($dll in "msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll", "vcruntime140_1.dll") {
+                Copy-Item -LiteralPath (Join-Path $crtDir $dll) -Destination $staging
+            }
+        } else {
+            Write-Warning "Visual C++ x64 redistributable not found. The target PC must supply it."
+        }
+
+        # FFmpeg is mandatory when linked. The import check also supports stub builds.
         $ffmpegDir = "runtime\downloads\ffmpeg-8.1-lgpl-shared"
         if (Test-Path -LiteralPath "$ffmpegDir\bin\avcodec-62.dll") {
             foreach ($dll in "avcodec-62.dll", "avformat-62.dll", "avutil-60.dll", "swscale-9.dll", "swresample-6.dll") {
@@ -167,7 +198,12 @@ try {
             if ($sherpaRelease) {
                 $sherpaDest = Join-Path $staging "sherpa-onnx"
                 New-Item -ItemType Directory -Force -Path $sherpaDest | Out-Null
-                Copy-Item -LiteralPath (Join-Path $sherpaRelease.FullName "lib") -Destination $sherpaDest -Recurse
+                $libDest = Join-Path $sherpaDest "lib"
+                New-Item -ItemType Directory -Path $libDest | Out-Null
+                # Import libraries are link-time inputs. Keep both runtime APIs.
+                Get-ChildItem -LiteralPath (Join-Path $sherpaRelease.FullName "lib") |
+                    Where-Object { $_.PSIsContainer -or $_.Extension -ne ".lib" } |
+                    Copy-Item -Destination $libDest -Recurse
                 Write-Host "sherpa-onnx included in $sherpaDest\lib"
             }
         }
@@ -194,7 +230,7 @@ try {
         }
         foreach ($name in "LICENSE", "LICENSE.md", "LICENSE.txt") {
             if (Test-Path -LiteralPath $name) {
-                Copy-Item -LiteralPath $name -Destination (Join-Path $staging "licenses\SearSubAI-$name")
+                Copy-Item -LiteralPath $name -Destination (Join-Path $staging "licenses\SnapCue-$name")
             }
         }
         if (Test-Path -LiteralPath "LICENSE") {
@@ -229,20 +265,39 @@ Usage
   Without arguments it opens a new document; use "Open video..." or "Open subtitles..." in the toolbar.
 
 Requirements
-  Windows 10/11 x64. No Python or Visual C++ redistributable is required
-  (ONNX Runtime is statically linked into the executable).
+  Windows 10/11 x64. No Python is required. The application uses DirectML
+  and the Microsoft Visual C++ x64 runtime. If the runtime DLLs are absent
+  from this folder, the system must provide them.
 
 Notes
-  - Models are searched in SEARSUB_OCR_MODELS_DIR, in
-    %LOCALAPPDATA%\SearSubAI\models\ppocrv5, next to the executable (ppocrv5\)
+  - Models are searched in SNAPCUE_OCR_MODELS_DIR, in
+    %LOCALAPPDATA%\SnapCue\models\ppocrv5, next to the executable (ppocrv5\)
     and, last, in the development checkout.
   - Voice uses whisper.dll and GGML models (whisper-models\ next to the executable,
-    %LOCALAPPDATA%\SearSubAI\models\whisper or SEARSUB_WHISPER_MODEL); extra
+    %LOCALAPPDATA%\SnapCue\models\whisper or SNAPCUE_WHISPER_MODEL); extra
     models are downloaded with scripts\fetch-whisper-model.ps1.
-  - The DLLs are loaded from the executable's directory; SEARSUB_FFMS2_DLL
-    and SEARSUB_LIBASS_DLL allow explicit paths.
+  - The DLLs are loaded from the executable's directory; SNAPCUE_FFMS2_DLL
+    and SNAPCUE_LIBASS_DLL allow explicit paths.
 "@
+        if ($IncludeQc) {
+            $readme += [Environment]::NewLine + @"
+Subtitle checks (read-only)
+  snapcue-qc.exe --min-gap-ms 80 --max-duration-ms 7000 file.ass file.srt
+  snapcue-qc.exe --profile readable --terms glossary.txt --cuts-ms cuts.txt file.ass
+  Each input produces a JSON record. Exit 0 means clean, 1 warnings, 2 input errors.
+"@
+        }
+        if ($IncludeQc -and (Test-Path -LiteralPath (Join-Path $staging "snapcue-sub.exe"))) {
+            $readme += [Environment]::NewLine + @"
+Subtitle recovery and conversion
+  snapcue-sub.exe --recover file.srt
+  snapcue-sub.exe --recover --to ass --out-dir copies file.srt
+  The first command reports damaged rows. The second creates a new copy.
+  Review reported losses before using --allow-loss. Existing files are never replaced.
+"@
+        }
         Set-Content -Path (Join-Path $staging "README.txt") -Value $readme -Encoding UTF8
+        & (Join-Path $PSScriptRoot "verify-runtime.ps1") -Root $staging -WriteManifest
         Set-Content -Path (Join-Path $staging ".snapcue-portable") -Value "generated by scripts\make-portable.ps1" -Encoding ASCII
 
         Remove-OwnedTarget -Target $target

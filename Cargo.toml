@@ -3,7 +3,7 @@ members = ["crates/*"]
 resolver = "2"
 
 [workspace.package]
-version = "0.8.2"
+version = "1.0.0"
 edition = "2024"
 # El código fuente de los crates es MIT. El binario distribuido que incluye
 # ffms2.dll (FFMS2 5.0, GPLv3) se ofrece bajo GPLv3: ver LICENSE y
@@ -11,16 +11,18 @@ edition = "2024"
 license = "MIT"
 
 [workspace.dependencies]
-searsub-contracts = { path = "crates/contracts" }
-searsub-editor = { path = "crates/editor" }
-searsub-media = { path = "crates/media" }
-searsub-render = { path = "crates/render" }
-searsub-storage = { path = "crates/storage" }
-searsub-platform = { path = "crates/platform" }
-searsub-automation = { path = "crates/automation" }
-searsub-ai = { path = "crates/ai" }
-searsub-app = { path = "crates/app" }
-searsub-ui = { path = "crates/ui" }
+snapcue-qc = { version = "1.0.0", path = "crates/qc" }
+snapcue-frame = { version = "1.0.0", path = "crates/frame" }
+snapcue-contracts = { version = "1.0.0", path = "crates/contracts" }
+snapcue-editor = { version = "1.0.0", path = "crates/editor" }
+snapcue-media = { path = "crates/media" }
+snapcue-render = { path = "crates/render" }
+snapcue-storage = { path = "crates/storage" }
+snapcue-platform = { path = "crates/platform" }
+snapcue-automation = { path = "crates/automation" }
+snapcue-ai = { path = "crates/ai" }
+snapcue-app = { path = "crates/app" }
+snapcue-ui = { path = "crates/ui" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
@@ -28,10 +30,9 @@ memmap2 = "0.9"
 anyhow = "1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp"] }
 eframe = { version = "0.33", default-features = false, features = ["wgpu", "default_fonts", "x11", "wayland", "accesskit"] }
-# wgpu sin backend dx12: wgpu-hal 27.0.4 (dx12) exige windows 0.58 mientras
-# cpal fija windows 0.54 para gpu-allocator; vulkan+gles evitan ese choque
-# upstream hasta que las versiones se alineen.
-wgpu = { version = "27", default-features = false, features = ["vulkan", "gles"] }
+# Keep gpu-allocator on windows 0.58 in Cargo.lock to match wgpu-hal.
+# DX12 exposes the Windows software adapter when there is no physical GPU.
+wgpu = { version = "27", default-features = false, features = ["vulkan", "gles", "dx12"] }
 rfd = "0.16"
 # Iconos vectoriales de la interfaz (Phosphor); la 0.11 apunta a egui 0.33.
 egui-phosphor = { version = "0.11", default-features = false, features = ["regular", "bold", "fill"] }

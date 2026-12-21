@@ -6,33 +6,37 @@
 //! - The UI requests the frame for a time (`request_frame`) and collects the
 //!   latest ready one (`take_frame`) without blocking (requests are coalesced:
 //!   the most recent always wins).
-//! - After serving a request, the thread decodes up to `prefetch` frames
-//!   ahead only to warm the media cache; if a new request arrives,
-//!   the prefetch is interrupted to serve it.
+//! - The first paused request and consecutive forward requests can warm
+//!   the next frames. A new request interrupts this speculative work.
 //! - `set_subtitles` replaces the current ASS text; frames served from then on
 //!   already carry the updated render.
 //! - When it is dropped, `Shutdown` is sent and the thread is joined (no leaks).
 //!
-//! `take_frame`/`take_error` use `try_lock`: if the thread is publishing at
-//! that instant they return `None` and the UI retries on the next repaint.
+//! Every publish wakes the interface (`snapcue_contracts::wake`), so it draws the
+//! result at once instead of polling on a timer. The publishing thread holds the
+//! slot only to move a value in, so `take_*` lock it without a measurable wait
+//! (a `try_lock` miss used to lose a result until the next unrelated repaint).
 
 use crate::PlaybackEngine;
-use searsub_contracts::{error, t, Overlay, Result, Time, VideoFrame};
+use snapcue_contracts::{error, t, Overlay, Result, Time, VideoFrame};
 use std::{
     sync::{mpsc, Arc, Mutex},
     thread::{self, JoinHandle},
 };
 
 /// Frames decoded ahead when prefetching (by default).
-pub const DEFAULT_PREFETCH_FRAMES: usize = 8;
+pub const DEFAULT_PREFETCH_FRAMES: usize = 2;
 
 enum Command {
     Request(Time),
+    Playback(Time),
+    SetTimecodes(Vec<Time>),
     SetSubtitles(String),
-    SetFontProvider(searsub_render::FontProvider, Option<std::path::PathBuf>),
+    SetFontProvider(snapcue_render::FontProvider, Option<std::path::PathBuf>),
     SetToneMapping(bool, f32),
     SetPreviewWidth(u32),
     SetOverlayMode(Option<(u32, u32)>),
+    Park,
     Shutdown,
 }
 
@@ -55,12 +59,14 @@ impl Slot {
             data.frame = Some(frame);
             data.error = None;
         }
+        snapcue_contracts::wake::wake();
     }
 
     fn publish_error(&self, message: String) {
         if let Ok(mut data) = self.data.lock() {
             data.error = Some(message);
         }
+        snapcue_contracts::wake::wake();
     }
 
     fn publish_overlay(&self, time: Time, overlay: Overlay) {
@@ -73,18 +79,19 @@ impl Slot {
             data.overlay = Some((time, overlay));
             data.error = None;
         }
+        snapcue_contracts::wake::wake();
     }
 
     fn take_overlay(&self) -> Option<(Time, Overlay)> {
-        self.data.try_lock().ok().and_then(|mut data| data.overlay.take())
+        self.data.lock().ok().and_then(|mut data| data.overlay.take())
     }
 
     fn take_frame(&self) -> Option<VideoFrame> {
-        self.data.try_lock().ok().and_then(|mut data| data.frame.take())
+        self.data.lock().ok().and_then(|mut data| data.frame.take())
     }
 
     fn take_error(&self) -> Option<String> {
-        self.data.try_lock().ok().and_then(|mut data| data.error.take())
+        self.data.lock().ok().and_then(|mut data| data.error.take())
     }
 }
 
@@ -107,7 +114,7 @@ impl VideoWorker {
         let slot = Arc::new(Slot::default());
         let worker_slot = Arc::clone(&slot);
         let join = thread::Builder::new()
-            .name("searsub-video".to_owned())
+            .name("snapcue-video".to_owned())
             .spawn(move || run(engine, prefetch, rx, worker_slot))
             .map_err(|e| error(format!("no se pudo lanzar el hilo de vídeo: {e}")))?;
         Ok(Self {
@@ -117,10 +124,24 @@ impl VideoWorker {
         })
     }
 
+    /// Use the editor's timeline for frame selection and subtitle rendering.
+    pub fn set_timecodes(&self, times: &[Time]) -> Result<()> {
+        self.commands
+            .send(Command::SetTimecodes(times.to_vec()))
+            .map_err(|_| error(t!("reproductor de vídeo detenido")))
+    }
+
     /// Requests the frame at time `time` (does not block; the most recent wins).
     pub fn request_frame(&self, time: Time) -> Result<()> {
         self.commands
             .send(Command::Request(time))
+            .map_err(|_| error(t!("reproductor de vídeo detenido")))
+    }
+
+    /// The presentation clock already requested the next frame in advance.
+    pub fn request_playback(&self, time: Time) -> Result<()> {
+        self.commands
+            .send(Command::Playback(time))
             .map_err(|_| error(t!("reproductor de vídeo detenido")))
     }
 
@@ -135,7 +156,7 @@ impl VideoWorker {
     /// render thread without reopening the video.
     pub fn set_font_provider(
         &self,
-        provider: searsub_render::FontProvider,
+        provider: snapcue_render::FontProvider,
         fonts_dir: Option<std::path::PathBuf>,
     ) -> Result<()> {
         self.commands
@@ -179,6 +200,11 @@ impl VideoWorker {
     pub fn take_error(&self) -> Option<String> {
         self.slot.take_error()
     }
+
+    /// Release heavyweight resources in queue order, off the UI thread. A later request reopens the decoder.
+    pub fn park(&self) {
+        let _ = self.commands.send(Command::Park);
+    }
 }
 
 impl Drop for VideoWorker {
@@ -193,12 +219,16 @@ impl Drop for VideoWorker {
 fn apply(
     cmd: Command,
     engine: &mut PlaybackEngine,
-    pending: &mut Option<Time>,
+    pending: &mut Option<(Time, bool)>,
     slot: &Slot,
 ) -> bool {
     match cmd {
         Command::Request(time) => {
-            *pending = Some(time);
+            *pending = Some((time, false));
+            true
+        }
+        Command::Playback(time) => {
+            *pending = Some((time, true));
             true
         }
         Command::SetSubtitles(ass) => {
@@ -219,8 +249,25 @@ fn apply(
             engine.set_preview_max_width(max_width);
             true
         }
+        Command::SetTimecodes(times) => {
+            *pending = None;
+            engine.replace_timecodes(times);
+            if let Ok(mut data) = slot.data.lock() {
+                data.frame = None;
+                data.overlay = None;
+            }
+            true
+        }
         Command::SetOverlayMode(size) => {
             engine.set_overlay_mode(size);
+            true
+        }
+        Command::Park => {
+            *pending = None;
+            engine.park();
+            if let Ok(mut data) = slot.data.lock() {
+                *data = SlotData::default();
+            }
             true
         }
         Command::Shutdown => false,
@@ -231,7 +278,7 @@ fn apply(
 fn drain(
     rx: &mpsc::Receiver<Command>,
     engine: &mut PlaybackEngine,
-    pending: &mut Option<Time>,
+    pending: &mut Option<(Time, bool)>,
     slot: &Slot,
 ) -> bool {
     loop {
@@ -247,8 +294,20 @@ fn drain(
     }
 }
 
+fn prefetch_count(previous: Option<usize>, number: usize, bytes: usize, limit: usize) -> usize {
+    // A 4K RGBA picture occupies almost half the cache. Reading N+1 after
+    // a backward step or a jump would evict useful pictures and move the
+    // decoder in the wrong direction.
+    if previous.is_some_and(|prev| prev.checked_add(1) != Some(number)) {
+        return 0;
+    }
+    let room = (snapcue_media::DEFAULT_FRAME_CACHE_BYTES / bytes.max(1)).saturating_sub(1);
+    limit.min(room)
+}
+
 fn run(mut engine: PlaybackEngine, prefetch: usize, rx: mpsc::Receiver<Command>, slot: Arc<Slot>) {
-    let mut pending: Option<Time> = None;
+    let mut pending = None;
+    let mut previous = None;
     loop {
         if pending.is_none() {
             match rx.recv() {
@@ -263,10 +322,11 @@ fn run(mut engine: PlaybackEngine, prefetch: usize, rx: mpsc::Receiver<Command>,
         if !drain(&rx, &mut engine, &mut pending, &slot) {
             return;
         }
-        let Some(time) = pending.take() else {
+        let Some((time, playing)) = pending.take() else {
             continue;
         };
         if engine.overlay_mode().is_some() {
+            previous = None;
             // Layer mode: the GPU draws the video; here only the subtitles are computed.
             match engine.overlay_at(time) {
                 Ok(overlay) => slot.publish_overlay(time, overlay),
@@ -274,21 +334,42 @@ fn run(mut engine: PlaybackEngine, prefetch: usize, rx: mpsc::Receiver<Command>,
             }
             continue;
         }
-        match engine.frame_at(time) {
-            Ok(frame) => slot.publish_frame(frame),
-            Err(e) => slot.publish_error(e.to_string()),
-        }
-        if prefetch == 0 {
+        if playing {
+            previous = None;
+            // The window asks for N+1 while displaying N. Extra speculative requests
+            // would allocate more full-sized pictures and slow down rapid seeks.
+            match engine.playback_at(time) {
+                Ok(frame) => slot.publish_frame(frame),
+                Err(e) => slot.publish_error(e.to_string()),
+            }
             continue;
         }
+        let ahead = match engine.frame_at(time) {
+            Ok(frame) => {
+                let count = prefetch_count(previous, frame.number, frame.rgba.len(), prefetch);
+                previous = Some(frame.number);
+                slot.publish_frame(frame);
+                count
+            }
+            Err(e) => {
+                slot.publish_error(e.to_string());
+                continue;
+            }
+        };
         let base = engine.frame_number_at(time);
         let frames = engine.info().frames;
-        for offset in 1..=prefetch {
-            if !drain(&rx, &mut engine, &mut pending, &slot) {
-                return;
-            }
-            if pending.is_some() {
-                break; // A new request is pending: it is served before continuing.
+        for offset in 1..=ahead {
+            // Any command supersedes speculative work. In particular a Park or a switch to
+            // overlay mode must not immediately reopen the decoder that it just released.
+            match rx.try_recv() {
+                Ok(cmd) => {
+                    if !apply(cmd, &mut engine, &mut pending, &slot) {
+                        return;
+                    }
+                    break;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => return,
+                Err(mpsc::TryRecvError::Empty) => {}
             }
             let number = base + offset;
             if number >= frames {
@@ -299,3 +380,202 @@ fn run(mut engine: PlaybackEngine, prefetch: usize, rx: mpsc::Receiver<Command>,
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use snapcue_contracts::{
+        AudioBuffer, Cancellation, MediaInfo, MediaService, MockMedia, Time,
+    };
+    use std::{
+        path::Path,
+        thread::sleep,
+        time::{Duration, Instant},
+    };
+
+    fn mock_engine() -> PlaybackEngine {
+        PlaybackEngine::open(
+            Box::new(MockMedia::default()),
+            None,
+            Path::new("memoria"),
+            Path::new("cache"),
+            &Cancellation::default(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_reverse_step_or_jump_does_not_decode_an_unrequested_uhd_frame() {
+        let bytes = 3840 * 2160 * 4;
+        assert_eq!(prefetch_count(None, 160, bytes, 2), 1);
+        assert_eq!(prefetch_count(Some(160), 161, bytes, 2), 1);
+        for frame in [159, 150, 0, 160, 170] {
+            assert_eq!(prefetch_count(Some(160), frame, bytes, 2), 0);
+        }
+        assert_eq!(prefetch_count(Some(160), 161, 4 * bytes, 2), 0);
+    }
+
+    #[test]
+    fn parking_discards_work_and_results_before_the_next_request() {
+        let mut engine = mock_engine();
+        let mut pending = Some((Time(0), true));
+        let slot = Slot::default();
+        slot.publish_frame(engine.frame_at(Time(0)).unwrap());
+        slot.publish_overlay(Time(0), Overlay::Empty);
+        slot.publish_error("old error".to_owned());
+        engine.set_subtitles("old script".to_owned());
+        engine.set_overlay_mode(Some((64, 48)));
+        assert!(apply(Command::Park, &mut engine, &mut pending, &slot));
+        assert!(pending.is_none() && engine.overlay_mode().is_none());
+        assert!(engine.subtitles().is_empty());
+        assert!(slot.take_frame().is_none() && slot.take_overlay().is_none() && slot.take_error().is_none());
+        assert!(apply(Command::Request(Time(1)), &mut engine, &mut pending, &slot));
+        assert_eq!(pending, Some((Time(1), false)));
+    }
+
+    fn wait_frame(worker: &VideoWorker, timeout: Duration) -> VideoFrame {
+        let start = Instant::now();
+        loop {
+            if let Some(frame) = worker.take_frame() {
+                return frame;
+            }
+            assert!(
+                start.elapsed() < timeout,
+                "sin fotograma tras {timeout:?}"
+            );
+            sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn serves_requested_frame() {
+        let worker = VideoWorker::spawn(mock_engine()).unwrap();
+        worker.request_frame(Time(100_000)).unwrap();
+        let frame = wait_frame(&worker, Duration::from_secs(2));
+        assert_eq!(frame.number, 2, "24 fps → 100 ms es el fotograma 2");
+        assert_eq!(worker.take_error(), None);
+    }
+
+    #[test]
+    fn latest_request_wins() {
+        let worker = VideoWorker::spawn(mock_engine()).unwrap();
+        worker.request_frame(Time(0)).unwrap();
+        worker.request_frame(Time(416_666)).unwrap();
+        worker.request_frame(Time(1_000_000)).unwrap();
+        let start = Instant::now();
+        loop {
+            if let Some(frame) = worker.take_frame() {
+                if frame.number == 24 {
+                    break; // 24 fps → 1.0 s is frame 24.
+                }
+            }
+            assert!(start.elapsed() < Duration::from_secs(2), "no llegó el 24");
+            sleep(Duration::from_millis(5));
+        }
+    }
+
+    struct OverlayProbe;
+    impl snapcue_contracts::SubtitleRenderer for OverlayProbe {
+        fn render(&mut self, frame: &VideoFrame, _ass: &str, _time: Time) -> Result<VideoFrame> {
+            Ok(frame.clone())
+        }
+        fn render_overlay(&mut self, width: u32, height: u32, _ass: &str, _time: Time) -> Result<Overlay> {
+            Ok(Overlay::Image(snapcue_contracts::OverlayImage {
+                x: 1,
+                y: 2,
+                width: 3,
+                height: 4,
+                rgba: vec![0u8; 3 * 4 * 4].into(),
+                frame_width: width,
+                frame_height: height,
+            }))
+        }
+    }
+
+    #[test]
+    fn overlay_mode_serves_the_subtitle_layer_instead_of_frames() {
+        let mut engine = mock_engine();
+        engine.set_renderer(Some(Box::new(OverlayProbe)));
+        let worker = VideoWorker::spawn(engine).unwrap();
+        worker.set_overlay_mode(Some((320, 180))).unwrap();
+        worker.request_frame(Time(500_000)).unwrap();
+        let start = Instant::now();
+        let (time, overlay) = loop {
+            if let Some(found) = worker.take_overlay() {
+                break found;
+            }
+            assert!(start.elapsed() < Duration::from_secs(2), "sin capa");
+            sleep(Duration::from_millis(5));
+        };
+        assert_eq!(time, Time(500_000));
+        match overlay {
+            Overlay::Image(image) => assert_eq!((image.frame_width, image.frame_height), (320, 180)),
+            other => panic!("se esperaba una imagen: {other:?}"),
+        }
+        assert!(worker.take_frame().is_none(), "en modo capa no se decodifican fotogramas");
+    }
+
+    #[test]
+    fn preview_width_changes_the_size_of_the_next_frame() {
+        let worker = VideoWorker::spawn(mock_engine()).unwrap();
+        worker.set_preview_max_width(160).unwrap();
+        worker.request_frame(Time(100_000)).unwrap();
+        let scaled = wait_frame(&worker, Duration::from_secs(2));
+        assert_eq!((scaled.width, scaled.height), (160, 90), "640x360 reducido a 160 de ancho");
+
+        worker.set_preview_max_width(0).unwrap();
+        worker.request_frame(Time(100_000)).unwrap();
+        let full = wait_frame(&worker, Duration::from_secs(2));
+        assert_eq!((full.width, full.height), (640, 360));
+        assert_eq!(full.number, 2);
+    }
+
+    struct FailingFrameMedia;
+
+    impl MediaService for FailingFrameMedia {
+        fn open(&mut self, path: &Path, _: &Path, cancel: &Cancellation) -> Result<MediaInfo> {
+            cancel.check()?;
+            Ok(MediaInfo {
+                path: path.into(),
+                width: 4,
+                height: 4,
+                frames: 2,
+                timecodes: vec![Time(0), Time(40_000)],
+                keyframes: vec![0],
+                audio_tracks: vec![],
+                duration: Time(80_000),
+                color: Default::default(),
+            })
+        }
+
+        fn frame(&mut self, _: usize) -> Result<VideoFrame> {
+            Err(error("fallo de prueba"))
+        }
+
+        fn audio(&mut self, _: i32, _: u32, _: &Cancellation) -> Result<AudioBuffer> {
+            Err(error("sin audio"))
+        }
+    }
+
+    #[test]
+    fn decode_errors_are_published() {
+        let engine = PlaybackEngine::open(
+            Box::new(FailingFrameMedia),
+            None,
+            Path::new("memoria"),
+            Path::new("cache"),
+            &Cancellation::default(),
+        )
+        .unwrap();
+        let worker = VideoWorker::spawn(engine).unwrap();
+        worker.request_frame(Time(0)).unwrap();
+        let start = Instant::now();
+        loop {
+            if let Some(message) = worker.take_error() {
+                assert!(message.contains("fallo de prueba"), "mensaje: {message}");
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(2), "sin error");
+            sleep(Duration::from_millis(5));
+        }
+    }
+}

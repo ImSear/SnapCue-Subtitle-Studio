@@ -1,7 +1,7 @@
 //! Generates the synthetic media for the GUI's manual walkthrough.
 //!
 //! Usage (from the worktree):
-//!   cargo run -p searsub-media --example make_demo_media -- target/demo
+//!   cargo run -p snapcue-media --example make_demo_media -- target/demo
 //!
 //! Writes `demo.avi`: 320x180, 25 fps, 10 s of video (gray per frame)
 //! with a stereo PCM audio track (440 Hz tone), enough for the
@@ -16,7 +16,7 @@ fn main() {
         .unwrap_or_else(|| PathBuf::from("target/demo"));
     std::fs::create_dir_all(&dir).expect("crear directorio de demo");
     let video = dir.join("demo.avi");
-    searsub_media::fixtures::write_avi(
+    snapcue_media::fixtures::write_avi(
         &video,
         320,
         180,

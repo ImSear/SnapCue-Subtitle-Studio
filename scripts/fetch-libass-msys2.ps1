@@ -1,4 +1,4 @@
-# Provisions libass for SearSub AI from the official MSYS2 packages (ucrt64 repo).
+# Provisions libass for SnapCue from the official MSYS2 packages (ucrt64 repo).
 # Reason: libass does not publish Windows binaries and there is no local C++ toolchain
 # to build it from source. MSYS2 is the standard source on Windows (other programs that
 # package libass for mingw-w64 use it too).

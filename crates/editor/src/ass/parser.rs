@@ -1,4 +1,4 @@
-use searsub_contracts::AssSection;
+use snapcue_contracts::AssSection;
 pub struct RawAss {
     pub sections: Vec<AssSection>,
     pub event_format: Vec<String>,

@@ -1,5 +1,6 @@
 //! Versioned shared data. Services never depend on a UI or a native decoder.
 pub mod i18n;
+pub mod wake;
 
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::{Path, PathBuf}, sync::{Arc, atomic::{AtomicBool, Ordering}}};
@@ -58,7 +59,11 @@ impl Time {
         let m: i64 = parts[1].parse().map_err(error)?;
         let s: f64 = parts[2].parse().map_err(error)?;
         if h < 0 || !(0..60).contains(&m) || !s.is_finite() || !(0.0..60.0).contains(&s) { return Err(error(crate::t!("Tiempo fuera de rango"))); }
-        Ok(Self(((h * 3600 + m * 60) as f64 * 1_000_000.0 + s * 1_000_000.0).round() as i64))
+        h.checked_mul(3_600_000_000)
+            .and_then(|us| us.checked_add(m * 60_000_000))
+            .and_then(|us| us.checked_add((s * 1_000_000.0).round() as i64))
+            .map(Self)
+            .ok_or_else(|| error(crate::t!("Tiempo fuera de rango")))
     }
 }
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -242,6 +247,16 @@ pub struct OcrResult { pub items: Vec<OcrItem>, pub width: u32, pub height: u32 
 pub trait MediaService: Send {
     fn open(&mut self, path: &Path, cache: &Path, cancel: &Cancellation) -> Result<MediaInfo>;
     fn frame(&mut self, number: usize) -> Result<VideoFrame>;
+    /// A cached editor picture. The decoder may prepare its continuous
+    /// playback path here, before the presentation clock starts.
+    fn preview_frame(&mut self, number: usize) -> Result<VideoFrame> {
+        self.frame(number)
+    }
+    /// A frame for continuous playback. An optional buffer from a previous presentation
+    /// can be reused if it is exclusively owned. Analysis uses `frame`.
+    fn playback_frame(&mut self, number: usize, _buffer: Option<Arc<[u8]>>) -> Result<VideoFrame> {
+        self.frame(number)
+    }
     fn audio(&mut self, track: i32, rate: u32, cancel: &Cancellation) -> Result<AudioBuffer>;
     /// Enables or disables HDR-to-SDR video tone mapping; `peak_nits` is the
     /// source peak when the metadata does not declare it. By default, services
@@ -300,6 +315,10 @@ pub enum Overlay {
 
 pub trait SubtitleRenderer: Send {
     fn render(&mut self, frame: &VideoFrame, ass: &str, time: Time) -> Result<VideoFrame>;
+    /// Render into a disposable frame when the decoder has relinquished its ownership.
+    fn render_owned(&mut self, frame: VideoFrame, ass: &str, time: Time) -> Result<VideoFrame> {
+        self.render(&frame, ass, time)
+    }
     /// Subtitle layer for a `width × height` frame (no image underneath). By default it draws nothing.
     fn render_overlay(&mut self, _width: u32, _height: u32, _ass: &str, _time: Time) -> Result<Overlay> {
         Ok(Overlay::Empty)
@@ -395,6 +414,7 @@ pub trait AutomationDialogProvider: Send {
     fn display(&mut self, dialog: AutomationDialog) -> Result<AutomationDialogResult>;
 }
 
+
 /// Entry type declared by an automation script.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AutomationKind { Macro, Filter }
@@ -434,3 +454,9 @@ impl MediaService for MockMedia {
     fn set_preview_max_width(&mut self, max_width: u32) { self.preview_max_width = max_width; }
 }
 
+#[cfg(test)] mod tests { use super::*;
+    #[test] fn timestamp_roundtrip() { for value in ["0:00:00.00", "1:23:45.67", "12:59:59.99"] { assert_eq!(Time::parse(value).unwrap().ass(), value); } assert!(Time::parse("0:00:NaN").is_err()); assert!(Time::parse("-1:00:00").is_err()); }
+    #[test] fn preview_size_keeps_ratio_and_even_sides() { assert_eq!(preview_size(3840, 2160, 1920), (1920, 1080)); assert_eq!(preview_size(1920, 1080, 1001), (1000, 562)); assert_eq!(preview_size(1920, 1080, 961), (960, 540)); assert_eq!(preview_size(1080, 1921, 540), (540, 960)); assert_eq!(preview_size(9, 5, 4), (4, 2)); assert_eq!(preview_size(640, 360, 1), (2, 2)); assert_eq!(preview_size(1920, 1080, 0), (1920, 1080)); assert_eq!(preview_size(1920, 1080, 1920), (1920, 1080)); assert_eq!(preview_size(1920, 1080, 4000), (1920, 1080)); }
+    #[test] fn mock_preview_changes_frame_size_only() { let cancel = Cancellation::default(); let mut service = MockMedia::default(); service.open(Path::new("sample"), Path::new("cache"), &cancel).unwrap(); service.set_preview_max_width(160); let frame = service.frame(3).unwrap(); assert_eq!((frame.width, frame.height, frame.stride), (160, 90, 640)); assert_eq!(frame.rgba.len(), 160 * 90 * 4); service.set_preview_max_width(0); assert_eq!(service.frame(3).unwrap().width, 640); }
+    #[test] fn cancellation_and_frame_contract() { let cancel = Cancellation::default(); let mut service = MockMedia::default(); service.open(Path::new("sample"), Path::new("cache"), &cancel).unwrap(); let frame = service.frame(17).unwrap(); assert_eq!(frame.rgba.len(), frame.stride * frame.height as usize); assert_eq!(frame.pts, Time(17_000_000 / 24)); cancel.cancel(); assert!(service.open(Path::new("sample"), Path::new("cache"), &cancel).is_err()); }
+}

@@ -4,7 +4,7 @@
 //! ([`crate::cloud`]) point their `base_url` here in tests and thus the
 //! full real client is exercised (headers, JSON, retries and errors)
 //! without calling Google or DeepL. It is also used by
-//! `searsub --cloud-selftest` as a repeatable offline verification.
+//! `snapcue --cloud-selftest` as a repeatable offline verification.
 
 use std::{
     collections::VecDeque,
@@ -131,7 +131,7 @@ impl MockServer {
             let shutdown = Arc::clone(&shutdown);
             let events = Arc::clone(&events);
             std::thread::Builder::new()
-                .name("searsub-mock-http".to_owned())
+                .name("snapcue-mock-http".to_owned())
                 .spawn(move || {
                     while !shutdown.load(Ordering::Relaxed) {
                         match listener.accept() {
@@ -146,7 +146,7 @@ impl MockServer {
                                 let connection_shutdown = Arc::clone(&shutdown);
                                 let connection_events = Arc::clone(&events);
                                 let _ = std::thread::Builder::new()
-                                    .name("searsub-mock-conn".to_owned())
+                                    .name("snapcue-mock-conn".to_owned())
                                     .spawn(move || {
                                         serve_connection(
                                             stream,
@@ -359,3 +359,44 @@ fn write_response(stream: &mut TcpStream, response: &MockResponse) -> std::io::R
     stream.flush()
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Full cause chain (reqwest only shows the first one).
+    fn chain(error: &reqwest::Error) -> String {
+        let mut message = error.to_string();
+        let mut source = std::error::Error::source(error);
+        while let Some(cause) = source {
+            message.push_str(": ");
+            message.push_str(&cause.to_string());
+            source = cause.source();
+        }
+        message
+    }
+
+    #[test]
+    fn serves_scripted_responses_and_records_requests() {
+        let server = MockServer::start(vec![MockResponse::json(r#"{"ok":true}"#)]).expect("mock");
+        let response = reqwest::blocking::Client::new()
+            .post(format!("{}/ruta?x=1", server.base_url()))
+            .header("x-prueba", "valor")
+            .body("hola")
+            .send()
+            .unwrap_or_else(|error| {
+                panic!(
+                    "petición: {}\neventos: {:?}",
+                    chain(&error),
+                    server.events()
+                )
+            });
+        assert_eq!(response.status().as_u16(), 200);
+        assert_eq!(response.text().expect("cuerpo"), r#"{"ok":true}"#);
+        let requests = server.requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].method, "POST");
+        assert_eq!(requests[0].path, "/ruta?x=1");
+        assert_eq!(requests[0].header("x-prueba"), Some("valor"));
+        assert_eq!(requests[0].body, "hola");
+    }
+}

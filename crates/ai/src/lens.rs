@@ -11,7 +11,7 @@
 //!   *wire format* encoder/decoder that only knows the fields we use and
 //!   **ignores unknown ones**, so it does not break if Google adds fields.
 //! - [`LensClient`] uses real `reqwest`; the `endpoint` is configurable and the
-//!   tests (and `searsub --lens-selftest`) point at [`crate::mock_http`], a
+//!   tests (and `snapcue --lens-selftest`) point at [`crate::mock_http`], a
 //!   local server, so the full client is exercised —headers, protobuf,
 //!   retries and errors— without calling Google or spending quota.
 //! - No own key is required: by default it uses the same public Chromium
@@ -21,7 +21,7 @@
 //! The credential is not a user secret and is never logged.
 
 use crate::cloud::RetryPolicy;
-use searsub_contracts::{t, tf, Cancellation, OcrItem, OcrResult};
+use snapcue_contracts::{t, tf, Cancellation, OcrItem, OcrResult};
 use std::time::Duration;
 
 /// Lens protobuf endpoint (the one the Chromium overlay uses).
@@ -281,7 +281,7 @@ fn random_uuid() -> u64 {
 /// (`third_party/lens_server_proto/*.proto`), which is what the endpoint speaks.
 mod proto {
     use super::{LensError, OcrItem, OcrResult};
-    use searsub_contracts::t;
+    use snapcue_contracts::t;
 
     // ── Writing (wire format) ───────────────────────────────────────────────
 
@@ -957,3 +957,213 @@ pub fn self_test() -> Result<Vec<String>, String> {
     Ok(lines)
 }
 
+#[cfg(test)]
+mod tests {
+    use super::proto::{encode_response, LineSpec, Rect, WordSpec};
+    use super::*;
+    use crate::mock_http::{MockResponse, MockServer};
+
+    fn fast_retry() -> RetryPolicy {
+        RetryPolicy {
+            attempts: 3,
+            delay: Duration::from_millis(10),
+        }
+    }
+
+    fn rect(cx: f32, cy: f32, w: f32, h: f32) -> Rect {
+        Rect {
+            center_x: cx,
+            center_y: cy,
+            width: w,
+            height: h,
+        }
+    }
+
+    fn word(text: &str, separator: &str, geometry: Option<Rect>) -> WordSpec {
+        WordSpec {
+            text: text.to_owned(),
+            separator: separator.to_owned(),
+            rect: geometry,
+        }
+    }
+
+    fn config_to(server: &MockServer) -> LensConfig {
+        LensConfig {
+            endpoint: server.base_url(),
+            api_key: "clave".to_owned(),
+            retry: fast_retry(),
+            ..LensConfig::default()
+        }
+    }
+
+    fn assert_close(actual: f32, expected: f32) {
+        assert!(
+            (actual - expected).abs() < 1e-3,
+            "se esperaba ~{expected} y llegó {actual}"
+        );
+    }
+
+    #[test]
+    fn encode_request_contains_image_and_client_context() {
+        let body = proto::encode_request(
+            b"PNG-BYTES",
+            640,
+            360,
+            "ja",
+            "ES",
+            "Europe/Madrid",
+            42,
+            1_700_000_000_000_000,
+        );
+        // The image, language and time zone travel inside the nested
+        // message (`LensOverlayServerRequest`).
+        assert!(body.windows(9).any(|window| window == b"PNG-BYTES"));
+        assert!(body.windows(6).any(|window| window == b"Europe"));
+        assert!(body.windows(2).any(|window| window == b"ja"));
+        // uuid = 42: field 1 of `LensOverlayRequestId` as varint (0x08, 0x2A).
+        assert!(body.windows(2).any(|window| window == [0x08, 42]));
+    }
+
+    #[test]
+    fn recognize_returns_lines_with_pixel_geometry() {
+        let server = MockServer::start(vec![MockResponse::bytes(encode_response(&[
+            LineSpec {
+                rect: Some(rect(0.5, 0.25, 0.4, 0.2)),
+                words: vec![word("hola", " ", Some(rect(0.5, 0.25, 0.4, 0.2)))],
+            },
+            LineSpec {
+                rect: Some(rect(0.5, 0.75, 0.4, 0.2)),
+                words: vec![word("mundo", "", Some(rect(0.5, 0.75, 0.4, 0.2)))],
+            },
+        ]))])
+        .expect("mock");
+        let client = LensClient::new(config_to(&server));
+        let cancel = Cancellation::default();
+        let result = client
+            .recognize(b"png", 100, 50, &cancel)
+            .expect("reconocer");
+        assert_eq!(result.items.len(), 2);
+        assert_eq!(result.items[0].text, "hola");
+        assert_eq!(result.items[0].confidence, 1.0);
+        assert_close(result.items[0].polygon[0][0], 30.0);
+        assert_close(result.items[0].polygon[0][1], 7.5);
+        assert_close(result.items[0].polygon[2][0], 70.0);
+        assert_close(result.items[0].polygon[2][1], 17.5);
+        assert_eq!(result.items[1].text, "mundo");
+    }
+
+    #[test]
+    fn recognizes_multiple_words_joining_separators() {
+        let server = MockServer::start(vec![MockResponse::bytes(encode_response(&[LineSpec {
+            rect: Some(rect(0.5, 0.5, 0.9, 0.1)),
+            words: vec![
+                word("hello", " ", Some(rect(0.3, 0.5, 0.2, 0.1))),
+                word("world", "", Some(rect(0.6, 0.5, 0.2, 0.1))),
+            ],
+        }]))])
+        .expect("mock");
+        let client = LensClient::new(config_to(&server));
+        let result = client
+            .recognize(b"png", 100, 100, &Cancellation::default())
+            .expect("reconocer");
+        assert_eq!(result.items.len(), 1);
+        assert_eq!(result.items[0].text, "hello world");
+    }
+
+    #[test]
+    fn retries_rate_limit_then_succeeds() {
+        let server = MockServer::start(vec![
+            MockResponse::bytes_status(429, Vec::new()),
+            MockResponse::bytes(encode_response(&[LineSpec {
+                rect: Some(rect(0.5, 0.5, 0.4, 0.4)),
+                words: vec![word("ok", "", Some(rect(0.5, 0.5, 0.4, 0.4)))],
+            }])),
+        ])
+        .expect("mock");
+        let client = LensClient::new(config_to(&server));
+        let result = client
+            .recognize(b"png", 10, 10, &Cancellation::default())
+            .expect("tras reintento");
+        assert_eq!(result.items[0].text, "ok");
+        assert_eq!(server.request_count(), 2);
+    }
+
+    #[test]
+    fn rejects_bad_key_without_retrying() {
+        let server = MockServer::start(vec![MockResponse::bytes_status(403, Vec::new())]).expect("mock");
+        let client = LensClient::new(config_to(&server));
+        let error = client
+            .recognize(b"png", 10, 10, &Cancellation::default())
+            .expect_err("clave rechazada");
+        assert!(matches!(error, LensError::Auth(_)), "{error}");
+        assert_eq!(server.request_count(), 1, "sin reintentos para 403");
+    }
+
+    #[test]
+    fn decodes_unknown_fields_without_failing() {
+        // Response with an unknown field (number 9) before the known one: the
+        // reader must ignore it and continue.
+        let mut response = Vec::new();
+        // field 9, wire 2, length 3, "abc"
+        response.extend_from_slice(&[0x4A, 0x03, b'a', b'b', b'c']);
+        response.extend_from_slice(&encode_response(&[LineSpec {
+            rect: Some(rect(0.5, 0.5, 0.2, 0.2)),
+            words: vec![word("x", "", Some(rect(0.5, 0.5, 0.2, 0.2)))],
+        }]));
+        let server = MockServer::start(vec![MockResponse::bytes(response)]).expect("mock");
+        let client = LensClient::new(config_to(&server));
+        let result = client
+            .recognize(b"png", 10, 10, &Cancellation::default())
+            .expect("con campos desconocidos");
+        assert_eq!(result.items.len(), 1);
+        assert_eq!(result.items[0].text, "x");
+    }
+
+    #[test]
+    fn empty_response_is_an_error_and_empty_layout_is_empty_result() {
+        let server = MockServer::start(vec![
+            MockResponse::bytes(Vec::new()),
+            MockResponse::bytes(encode_response(&[])),
+        ])
+        .expect("mock");
+        let client = LensClient::new(config_to(&server));
+        let cancel = Cancellation::default();
+        let error = client.recognize(b"png", 10, 10, &cancel).expect_err("vacío");
+        assert!(matches!(error, LensError::Decode(_)), "{error}");
+        let empty = client.recognize(b"png", 10, 10, &cancel).expect("layout vacío");
+        assert!(empty.items.is_empty());
+    }
+
+    #[test]
+    fn falls_back_to_grouping_words_when_line_geometry_is_missing() {
+        // Two words whose lines have no box: reconstruction by
+        // vertical proximity must group them into a single line.
+        let server = MockServer::start(vec![MockResponse::bytes(encode_response(&[
+            LineSpec {
+                rect: None,
+                words: vec![word("foo", "", Some(rect(0.2, 0.5, 0.1, 0.1)))],
+            },
+            LineSpec {
+                rect: None,
+                words: vec![word("bar", "", Some(rect(0.5, 0.52, 0.1, 0.1)))],
+            },
+        ]))])
+        .expect("mock");
+        let client = LensClient::new(config_to(&server));
+        let result = client
+            .recognize(b"png", 100, 100, &Cancellation::default())
+            .expect("reconocer agrupando");
+        assert_eq!(result.items.len(), 1);
+        assert_eq!(result.items[0].text, "foo bar");
+        // Merged box: from 0.15 to 0.55 in x → 15 to 55 pixels.
+        assert_close(result.items[0].polygon[0][0], 15.0);
+        assert_close(result.items[0].polygon[2][0], 55.0);
+    }
+
+    #[test]
+    fn self_test_exercises_the_client_against_the_local_server() {
+        let lines = self_test().expect("verificación local");
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].contains("lens"));
+    }
+}

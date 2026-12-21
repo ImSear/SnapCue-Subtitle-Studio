@@ -8,7 +8,7 @@
 use libloading::Library;
 #[cfg(windows)]
 use libloading::os::windows::{Library as OsLibrary, LOAD_WITH_ALTERED_SEARCH_PATH};
-use searsub_contracts::{error, tf, Result};
+use snapcue_contracts::{error, tf, Result};
 use std::{
     ffi::{c_char, c_int},
     path::{Path, PathBuf},
@@ -215,7 +215,7 @@ fn nibble_decimal(byte: u32) -> u32 {
 /// Looks for `libass-9.dll` without linking: an explicit environment variable, next
 /// to the executable and, last, the repository's development bundle.
 pub fn discover_libass() -> Option<PathBuf> {
-    if let Ok(explicit) = std::env::var("SEARSUB_LIBASS_DLL") {
+    if let Ok(explicit) = std::env::var("SNAPCUE_LIBASS_DLL") {
         let candidate = PathBuf::from(explicit);
         if candidate.is_file() {
             return Some(candidate);
@@ -257,3 +257,33 @@ pub fn adjacent_fontconfig_conf(dll: &Path) -> Option<PathBuf> {
     None
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn version_string_decodes_packed_decimal() {
+        assert_eq!(version_string(0x01704000), "0.17.4");
+        assert_eq!(version_string(0x01502000), "0.15.2");
+        assert_eq!(version_string(0x01300000), "0.13.0");
+    }
+
+    #[test]
+    fn min_version_matches_string() {
+        assert!(MIN_VERSION == 0x01300000);
+    }
+
+    #[test]
+    fn adjacent_conf_is_none_for_missing_dll() {
+        assert!(adjacent_fontconfig_conf(Path::new("Z:/no/existe/libass-9.dll")).is_none());
+    }
+
+    #[test]
+    fn missing_dll_reports_path_and_fails() {
+        let err = LibassApi::load(Path::new("Z:/no/existe/libass-9.dll"))
+            .err()
+            .expect("no debe cargar una DLL inexistente");
+        let msg = err.to_string();
+        assert!(msg.contains("libass-9.dll"), "mensaje inesperado: {msg}");
+    }
+}

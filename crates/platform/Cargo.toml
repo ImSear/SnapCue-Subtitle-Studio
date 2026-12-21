@@ -1,9 +1,12 @@
 ﻿[package]
-name = "searsub-platform"
+name = "snapcue-platform"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 [dependencies]
-searsub-contracts.workspace = true
+snapcue-contracts.workspace = true
 cpal.workspace = true
-windows.workspace = true
+ttf-parser = "0.25.1"
+windows = { workspace = true, features = ["Win32_System_Threading"] }
+[dev-dependencies]
+tempfile.workspace = true

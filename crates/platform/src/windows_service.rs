@@ -1,7 +1,7 @@
 //! Concrete `PlatformService` implementation for Windows.
 
 use crate::{capture, secrets};
-use searsub_contracts::{PlatformService, Result, VideoFrame};
+use snapcue_contracts::{PlatformService, Result, VideoFrame};
 
 /// Desktop capture (GDI) + credentials from the Windows store.
 pub struct WindowsPlatformService;

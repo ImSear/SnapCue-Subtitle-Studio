@@ -1,5 +1,5 @@
 use regex::{Regex, RegexBuilder};
-use searsub_contracts::{Result, SubtitleLine, error, t, tf};
+use snapcue_contracts::{Result, SubtitleLine, error, t, tf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SearchField { Text, Style, Actor, Effect }
@@ -66,6 +66,24 @@ pub fn replace_text(
 ) -> Result<(String, bool)> {
     let re = compile(query)?;
 
+    replace_compiled(&re, text, query, replace_with, all)
+}
+
+/// Share the commit matcher, compiling the regex just once per preview.
+pub fn preview_changes(lines: &[SubtitleLine], query: &SearchQuery, replacement: &str, scope: Option<&[u64]>) -> Result<Vec<(usize,String,String)>> {
+    let re = compile(query)?;
+    let subset = scope.map(|ids| ids.iter().copied().collect::<std::collections::HashSet<_>>());
+    let mut changes = Vec::new();
+    for (i,line) in lines.iter().enumerate() {
+        if subset.as_ref().is_some_and(|ids| !ids.contains(&line.id)) { continue }
+        let old = field_text(line, query.field, false);
+        let (new, changed) = replace_compiled(&re, &old, query, replacement, true)?;
+        if changed && new != old { changes.push((i,old,new)) }
+    }
+    Ok(changes)
+}
+
+fn replace_compiled(re: &Regex, text: &str, query: &SearchQuery, replace_with: &str, all: bool) -> Result<(String,bool)> {
     if !(query.skip_tags && query.field == SearchField::Text) {
         return Ok(apply_replace(&re, text, replace_with, all, query.whole_word));
     }
@@ -283,3 +301,119 @@ fn apply_replace(re: &Regex, text: &str, replace_with: &str, all: bool, whole: b
     (out, true)
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::EditorSession;
+    use snapcue_contracts::{Document, SubtitleLine};
+    use std::collections::BTreeSet;
+
+    fn query(find: &str) -> SearchQuery {
+        SearchQuery {
+            find: find.into(),
+            field: SearchField::Text,
+            match_case: false,
+            use_regex: false,
+            skip_tags: true,
+            exact: false,
+            whole_word: false,
+            ignore_accents: false,
+        }
+    }
+
+    fn line(id: u64, text: &str) -> SubtitleLine {
+        SubtitleLine { id, text: text.into(), ..SubtitleLine::default() }
+    }
+
+    #[test]
+    fn whole_word_skips_a_longer_word_and_still_matches_a_tag() {
+        let mut q = query("gato");
+        q.whole_word = true;
+        q.skip_tags = false;
+        let lines = vec![line(1, "un gato"), line(2, "gatito"), line(3, "gato.")];
+        assert_eq!(find_all(&lines, &q, None).unwrap(), vec![1, 3]);
+
+        let mut tag = query(r"\pos");
+        tag.whole_word = true;
+        tag.skip_tags = false;
+        let tagged = vec![line(1, r"{\pos(1,2)}hola"), line(2, r"{\posx(1,2)}hola")];
+        assert_eq!(find_all(&tagged, &tag, None).unwrap(), vec![1]);
+        tag.skip_tags = true;
+        assert!(find_all(&tagged, &tag, None).unwrap().is_empty(), "visible text hides \\pos");
+    }
+
+    #[test]
+    fn ignore_accents_matches_folded_letters_until_a_regex_asks_for_it() {
+        let mut q = query("gato");
+        let lines = vec![line(1, "un gatón"), line(2, "un perro")];
+        assert!(find_all(&lines, &q, None).unwrap().is_empty(), "accents stay significant");
+        q.ignore_accents = true;
+        assert_eq!(find_all(&lines, &q, None).unwrap(), vec![1]);
+        q.match_case = true;
+        q.find = "Gato".into();
+        let capital = vec![line(1, "un Gatón")];
+        assert_eq!(find_all(&capital, &q, None).unwrap(), vec![1]);
+        q.find = "gato".into();
+        assert!(find_all(&capital, &q, None).unwrap().is_empty(), "case still matters");
+        q.use_regex = true;
+        let err = find_all(&lines, &q, None).unwrap_err().to_string();
+        assert_eq!(err, "Regex no puede ignorar acentos");
+    }
+
+    #[test]
+    fn an_invalid_regex_is_reported_in_spanish() {
+        let mut q = query("(");
+        q.use_regex = true;
+        let err = find_all(&[line(1, "hola")], &q, None).unwrap_err().to_string();
+        assert!(err.contains("no es válida"), "{err}");
+    }
+
+    #[test]
+    fn replace_all_in_a_scope_is_one_undo_and_keeps_order() {
+        let mut session = EditorSession::new(Document::default());
+        let ids = session.insert_lines(vec![
+            line(0, r"{\i1}Hola{\i0} gato"),
+            line(0, "gatito"),
+            line(0, "otro gato"),
+        ]);
+        let before = session.undo_len();
+        let mut q = query("gato");
+        q.whole_word = true;
+        q.skip_tags = true;
+        let only: BTreeSet<u64> = [ids[0], ids[2]].into_iter().collect();
+        let count = session.replace_in_lines(&q, "perro", Some(&only), true).unwrap();
+        assert_eq!(count, 2);
+        assert_eq!(session.undo_len(), before + 1);
+        assert_eq!(session.document().lines[0].text, r"{\i1}Hola{\i0} perro");
+        assert_eq!(session.document().lines[1].text, "gatito");
+        assert_eq!(session.document().lines[2].text, "otro perro");
+        assert_eq!(
+            session.document().lines.iter().map(|line| line.id).collect::<Vec<_>>(),
+            ids
+        );
+        assert!(session.undo());
+        assert_eq!(session.document().lines[0].text, r"{\i1}Hola{\i0} gato");
+
+        let one = BTreeSet::from([ids[2]]);
+        assert_eq!(session.replace_in_lines(&q, "perro", Some(&one), false).unwrap(), 1);
+        assert_eq!(session.document().lines[0].text, r"{\i1}Hola{\i0} gato");
+        assert_eq!(session.document().lines[2].text, "otro perro");
+        assert_eq!(session.undo_len(), before + 1);
+    }
+
+    #[test]
+    fn regex_groups_still_expand_and_raw_tags_can_be_replaced() {
+        let mut q = query(r"(\w+)");
+        q.use_regex = true;
+        q.skip_tags = false;
+        let (text, changed) = replace_text("hola", &q, "[$1]", true).unwrap();
+        assert!(changed);
+        assert_eq!(text, "[hola]");
+
+        let mut tag = query(r"\pos");
+        tag.skip_tags = false;
+        let (text, changed) = replace_text(r"{\pos(1,2)}", &tag, r"\move", false).unwrap();
+        assert!(changed);
+        assert_eq!(text, r"{\move(1,2)}");
+    }
+}

@@ -5,9 +5,9 @@
 //! and runtimes that are not known stay as `None`, as an empty list or as
 //! [`Runtime::PorConfirmar`] until the spike verifies them. No data is invented.
 //!
-//! - [`store`]: `%LOCALAPPDATA%\SearSubAI\models\<id>\` folder, per-model
+//! - [`store`]: `%LOCALAPPDATA%\SnapCue\models\<id>\` folder, per-model
 //!   state, occupied space and deletion. Downloading does not live here: the
-//!   `searsub` downloader does it (with confirmation, resume and hash
+//!   `snapcue` downloader does it (with confirmation, resume and hash
 //!   verification), used as is.
 //! - [`choose_intermediate`]: pure function for the Intermediate Automatic mode.
 //! - [`voice_modes`]: per-mode catalog (Supreme, Intermediate, Fast), Intermediate
@@ -263,3 +263,23 @@ pub static CATALOGO: &[ModelSpec] = &[
     },
 ];
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_model_has_exactly_one_entry() {
+        assert_eq!(CATALOGO.len(), ModelId::TODOS.len());
+        for id in ModelId::TODOS {
+            assert_eq!(CATALOGO.iter().filter(|spec| spec.id == id).count(), 1, "{id:?}");
+        }
+    }
+
+    #[test]
+    fn folder_names_are_unique() {
+        let mut names: Vec<&str> = CATALOGO.iter().map(|spec| spec.id_carpeta).collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), CATALOGO.len());
+    }
+}

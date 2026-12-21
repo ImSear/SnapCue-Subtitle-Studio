@@ -17,7 +17,7 @@
 use super::{SpeechEngine, SpeechOptions, SpeechSegment, VadOptions};
 use crate::vad::detect_speech;
 use crate::whisper::SAMPLE_RATE;
-use searsub_contracts::{Cancellation, Result, Time};
+use snapcue_contracts::{Cancellation, Result, Time};
 
 /// Energy frame used to choose the cut (20 ms at 16 kHz).
 const FRAME_SAMPLES: usize = 320;

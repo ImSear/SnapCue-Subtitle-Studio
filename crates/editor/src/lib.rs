@@ -1,10 +1,13 @@
-﻿pub mod ass;
+pub mod ass;
 pub mod asstags;
 pub mod fx;
 pub mod core;
 pub use ass::document::*;
 pub use ass::parser::*;
 pub use ass::srt::*;
+pub use ass::recovery::*;
+pub use ass::interchange::*;
+pub use ass::plain_formats::*;
 pub use ass::writer::*;
 pub use ass::project_meta::*;
 pub use core::document::*;

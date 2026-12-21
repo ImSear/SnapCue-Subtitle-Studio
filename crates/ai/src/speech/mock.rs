@@ -7,7 +7,7 @@
 //! a few milliseconds (well below the required 100 ms).
 
 use super::{LanguageCode, SpeechEngine, SpeechOptions, SpeechSegment};
-use searsub_contracts::{error, t, Cancellation, Result, Time};
+use snapcue_contracts::{error, t, Cancellation, Result, Time};
 use std::time::Duration;
 
 /// Test engine with predictable timings.

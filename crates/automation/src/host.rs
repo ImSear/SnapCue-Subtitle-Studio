@@ -21,12 +21,12 @@
 //! copied from an Automation 4 tree (MIT) and runs the resulting Lua just like `load`.
 //!
 //! Cancellation: hook every 100,000 instructions (JIT off in the
-//! prelude) that throws `__searsub_cancel__`; also `aegisub.cancel()` and
+//! prelude) that throws `__snapcue_cancel__`; also `aegisub.cancel()` and
 //! `aegisub.progress.is_cancelled()` cooperate with the same state.
 
 use crate::prelude::PRELUDE;
 use mlua::{Function, HookTriggers, Lua, RegistryKey, Table, Value, VmState};
-use searsub_contracts::{
+use snapcue_contracts::{
     error, t, tf, AssSection, AutomationControl, AutomationDialog, AutomationDialogProvider,
     AutomationDialogResult, AutomationEntry, AutomationHost, AutomationKind, Cancellation, Document,
     Error, Result, SubtitleLine, Time,
@@ -157,7 +157,7 @@ impl LuaAutomationHost {
         package.set("path", "").map_err(lua_error)?;
         package.set("cpath", "").map_err(lua_error)?;
         lua.globals()
-            .set("__searsub_package", package.clone())
+            .set("__snapcue_package", package.clone())
             .map_err(lua_error)?;
         lua.globals()
             .set(
@@ -165,7 +165,7 @@ impl LuaAutomationHost {
                 lua.create_function({
                     let module_dirs = includes.clone();
                     move |lua, name: String| {
-                        let package: Table = lua.globals().get("__searsub_package")?;
+                        let package: Table = lua.globals().get("__snapcue_package")?;
                         let loaded: Table = package.get("loaded")?;
                         let cached: Value = loaded.get(name.as_str())?;
                         if !cached.is_nil() {
@@ -260,13 +260,13 @@ impl LuaAutomationHost {
             })?;
 
         lua.globals()
-            .set("__searsub_moonscript", true)
+            .set("__snapcue_moonscript", true)
             .map_err(lua_error)?;
 
         let log_sink = shared.clone();
         lua.globals()
             .set(
-                "__searsub_log",
+                "__snapcue_log",
                 lua.create_function(
                     move |_, (message, level): (String, Option<i64>)| {
                         let mut shared = log_sink.lock().expect("log mutex");
@@ -286,7 +286,7 @@ impl LuaAutomationHost {
         let cancel_probe = shared.clone();
         lua.globals()
             .set(
-                "__searsub_cancelled",
+                "__snapcue_cancelled",
                 lua.create_function(move |_, ()| {
                     let shared = cancel_probe.lock().expect("cancel mutex");
                     Ok(shared
@@ -301,7 +301,7 @@ impl LuaAutomationHost {
         let include_state = includes.clone();
         lua.globals()
             .set(
-                "__searsub_include",
+                "__snapcue_include",
                 lua.create_function(move |lua, name: String| {
                     let code = {
                         let mut state = include_state.lock().expect("include mutex");
@@ -343,7 +343,7 @@ impl LuaAutomationHost {
         let dialog_sink = shared.clone();
         lua.globals()
             .set(
-                "__searsub_dialog",
+                "__snapcue_dialog",
                 lua.create_function(move |lua, (config, buttons, names): (Table, Option<Table>, Option<Table>)| {
                     let dialog = dialog_from_lua(&config, buttons, names)?;
                     let classes = dialog
@@ -375,7 +375,7 @@ impl LuaAutomationHost {
         // font size, scale and spacing of the style.
         lua.globals()
             .set(
-                "__searsub_text_extents",
+                "__snapcue_text_extents",
                 lua.create_function(|_, (style, text): (Value, String)| {
                     let fontsize = table_number(&style, "fontsize").unwrap_or(20.0);
                     let scale_x = table_number(&style, "scale_x").unwrap_or(100.0);
@@ -482,7 +482,7 @@ impl LuaAutomationHost {
         install_re_module(&lua, &package).map_err(lua_error)?;
 
         lua.load(PRELUDE)
-            .set_name("searsub-automation-prelude")
+            .set_name("snapcue-automation-prelude")
             .exec()
             .map_err(lua_error)?;
 
@@ -530,7 +530,7 @@ impl LuaAutomationHost {
         let ready: bool = self
             .lua
             .globals()
-            .get::<Option<bool>>("__searsub_moonscript")
+            .get::<Option<bool>>("__snapcue_moonscript")
             .map_err(lua_error)?
             .unwrap_or(false);
         if ready {
@@ -548,7 +548,7 @@ impl LuaAutomationHost {
             })?;
         self.lua
             .globals()
-            .set("__searsub_moonscript", true)
+            .set("__snapcue_moonscript", true)
             .map_err(lua_error)?;
         Ok(())
     }
@@ -566,7 +566,7 @@ impl LuaAutomationHost {
                 HookTriggers::new().every_nth_instruction(CANCEL_HOOK_INTERVAL),
                 move |_, _| {
                     if flag.load(Ordering::Relaxed) {
-                        Err(mlua::Error::RuntimeError("__searsub_cancel__".into()))
+                        Err(mlua::Error::RuntimeError("__snapcue_cancel__".into()))
                     } else {
                         Ok(VmState::Continue)
                     }
@@ -589,7 +589,7 @@ impl LuaAutomationHost {
         let fresh = self.lua.create_table().map_err(lua_error)?;
         self.lua
             .globals()
-            .set("__searsub_entries", fresh)
+            .set("__snapcue_entries", fresh)
             .map_err(lua_error)?;
         self.functions = None;
         self.entries.clear();
@@ -600,7 +600,7 @@ impl LuaAutomationHost {
         let table: Table = self
             .lua
             .globals()
-            .get("__searsub_entries")
+            .get("__snapcue_entries")
             .map_err(lua_error)?;
         let mut entries = Vec::new();
         for pair in table.pairs::<Value, Table>() {
@@ -753,7 +753,7 @@ impl LuaAutomationHost {
         let make: Function = self
             .lua
             .globals()
-            .get("__searsub_make_subs")
+            .get("__snapcue_make_subs")
             .map_err(lua_error)?;
         make.call::<Table>(lines.clone()).map_err(lua_error)
     }
@@ -1915,7 +1915,7 @@ fn read_extra(table: &Table) -> Result<BTreeMap<String, String>> {
 
 fn lua_error(e: mlua::Error) -> Error {
     let text = e.to_string();
-    if text.contains("__searsub_cancel__") {
+    if text.contains("__snapcue_cancel__") {
         Error::Cancelled
     } else {
         error(tf!("automatización: {text}", text = text))

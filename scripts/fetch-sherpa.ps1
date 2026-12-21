@@ -4,7 +4,7 @@
 # The libraries are extracted to runtime\downloads\sherpa-onnx (not versioned).
 # Models are extracted to runtime\downloads\sherpa-models (not versioned) for
 # development and tests; the application downloads them into
-# %LOCALAPPDATA%\SearSubAI\models with the in-app downloader.
+# %LOCALAPPDATA%\SnapCue\models with the in-app downloader.
 #
 # Usage:
 #   powershell -ExecutionPolicy Bypass -File scripts\fetch-sherpa.ps1
@@ -157,4 +157,4 @@ if ($Models) {
     }
 }
 
-Write-Host "Done. The application looks for the DLLs in SEARSUB_SHERPA_DLL / SEARSUB_SHERPA_DIR, next to the executable and in runtime\downloads\sherpa-onnx."
+Write-Host "Done. The application looks for the DLLs in SNAPCUE_SHERPA_DLL / SNAPCUE_SHERPA_DIR, next to the executable and in runtime\downloads\sherpa-onnx."

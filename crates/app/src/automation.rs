@@ -12,8 +12,8 @@
 //! - The result (document + selection + log) comes back through the channel and the UI
 //!   picks it up with [`AutomationQueue::poll`].
 
-use searsub_automation::LuaAutomationHost;
-use searsub_contracts::{
+use snapcue_automation::LuaAutomationHost;
+use snapcue_contracts::{
     error, t, tf, AutomationDialog, AutomationDialogProvider, AutomationDialogResult, AutomationHost,
     Cancellation, Document, Result,
 };
@@ -141,7 +141,7 @@ impl AutomationQueue {
         let worker_cancel = cancel.clone();
         let name = request.name.clone();
         std::thread::Builder::new()
-            .name("searsub-automation".to_owned())
+            .name("snapcue-automation".to_owned())
             .spawn(move || {
                 let outcome = run_script(request, &worker_cancel, requests, answer_rx);
                 let _ = outcomes.send(outcome);

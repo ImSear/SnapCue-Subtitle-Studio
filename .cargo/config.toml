@@ -1,4 +1,4 @@
-# FFmpeg compartido (LGPL) para la decodificación por hardware: si la carpeta existe se enlaza; si no, `searsub-hwdec`
+# FFmpeg compartido (LGPL) para la decodificación por hardware: si la carpeta existe se enlaza; si no, `snapcue-hwdec`
 # compila como stub y la aplicación usa solo FFMS2. Se descarga con scripts/fetch-ffmpeg.ps1.
 [env]
 SNAPCUE_FFMPEG_DIR = { value = "runtime/downloads/ffmpeg-8.1-lgpl-shared", relative = true }

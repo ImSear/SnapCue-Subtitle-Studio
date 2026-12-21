@@ -6,7 +6,7 @@
 //! measurable; a polyphase/FFT resampler is planned for the audio-quality
 //! phase.
 
-use searsub_contracts::{error, t, tf, Result};
+use snapcue_contracts::{error, t, tf, Result};
 
 /// Number of interleaved samples `resample_linear`/`resample_into` produce:
 /// `channels * round(frames * to_rate / from_rate)`.
@@ -66,3 +66,78 @@ pub fn resample_into(
     Ok(())
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Test helper: same computation as `resample_linear` used to do.
+    fn resample_linear(input: &[f32], channels: u16, from_rate: u32, to_rate: u32) -> Result<Vec<f32>> {
+        let len = resampled_len(input.len(), channels, from_rate, to_rate)?;
+        let mut out = vec![0.0f32; len];
+        resample_into(input, channels, from_rate, to_rate, &mut out)?;
+        Ok(out)
+    }
+
+    #[test]
+    fn same_rate_is_identity() {
+        let input: Vec<f32> = (0..16).map(|v| v as f32).collect();
+        let out = resample_linear(&input, 2, 48000, 48000).unwrap();
+        assert_eq!(out, input);
+    }
+
+    #[test]
+    fn into_rejects_size_mismatch() {
+        let input: Vec<f32> = (0..100).map(|v| v as f32).collect();
+        let mut out = vec![0.0f32; 10]; // expected 50
+        let err = resample_into(&input, 1, 44100, 22050, &mut out).unwrap_err();
+        assert!(err.to_string().contains("se esperaban 50"), "{err}");
+    }
+
+    #[test]
+    fn resampled_len_matches_into() {
+        let input: Vec<f32> = (0..200).map(|v| v as f32).collect();
+        let len = resampled_len(input.len(), 2, 44100, 32000).unwrap();
+        let mut out = vec![0.0f32; len];
+        resample_into(&input, 2, 44100, 32000, &mut out).unwrap();
+        assert_eq!(out.len(), len);
+    }
+
+    #[test]
+    fn downsampling_halves_frame_count() {
+        let input: Vec<f32> = (0..200).map(|v| (v as f32 / 100.0).sin()).collect();
+        let out = resample_linear(&input, 1, 44100, 22050).unwrap();
+        assert_eq!(out.len(), 100);
+    }
+
+    #[test]
+    fn upsampling_doubles_frame_count() {
+        let input: Vec<f32> = (0..100).map(|v| v as f32 * 0.01).collect();
+        let out = resample_linear(&input, 1, 22050, 44100).unwrap();
+        assert_eq!(out.len(), 200);
+        // Linear signal stays linear under linear interpolation; the last
+        // output frame clamps to the last input sample.
+        for (index, value) in out.iter().enumerate() {
+            let expected = (index as f32 * 0.005).min(0.99);
+            assert!((value - expected).abs() < 1e-3, "{index}: {value} vs {expected}");
+        }
+    }
+
+    #[test]
+    fn constant_signal_is_preserved_per_channel() {
+        let input = vec![0.25f32; 64 * 2];
+        let out = resample_linear(&input, 2, 44100, 32000).unwrap();
+        assert!(out.iter().all(|v| (*v - 0.25).abs() < 1e-6));
+        assert_eq!(out.len() % 2, 0);
+    }
+
+    #[test]
+    fn empty_input_is_empty_output() {
+        let out = resample_linear(&[], 2, 44100, 48000).unwrap();
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn invalid_alignment_errors() {
+        assert!(resample_linear(&[0.0, 0.0, 0.0], 2, 44100, 48000).is_err());
+    }
+}

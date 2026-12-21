@@ -11,7 +11,7 @@
 //! - `sweep_orphans` removes payloads without a row and `.tmp` leftovers.
 
 use rusqlite::{params, Connection, OptionalExtension};
-use searsub_contracts::{error, t, tf, CacheStore, Result};
+use snapcue_contracts::{error, t, tf, CacheStore, Result};
 use std::{
     collections::HashSet,
     fs,
@@ -314,7 +314,7 @@ impl CacheStore for SqliteCacheStore {
     }
 }
 
-fn db(e: rusqlite::Error) -> searsub_contracts::Error {
+fn db(e: rusqlite::Error) -> snapcue_contracts::Error {
     error(tf!("cache sqlite: {e}", e = e))
 }
 
@@ -340,3 +340,50 @@ fn write_atomic(path: &Path, data: &[u8]) -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frees_entries_until_space_is_enough() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = SqliteCacheStore::open(dir.path()).unwrap();
+        store.store("a", &[1u8; 16]).unwrap();
+        store.store("b", &[2u8; 16]).unwrap();
+        store.store("c", &[3u8; 16]).unwrap();
+
+        // Probe: 0 free bytes until the third query (after evicting two).
+        let mut calls = 0;
+        let result = store.ensure_free_space_with(16, |_| {
+            calls += 1;
+            Ok(if calls < 3 { 0 } else { u64::MAX })
+        });
+        assert!(result.is_ok(), "tras liberar espacio la operación continúa");
+        assert_eq!(calls, 3, "una consulta al principio y una por víctima");
+        assert_eq!(store.keys().unwrap(), vec!["c".to_string()]);
+        assert!(!store.payload_path("a").exists());
+        assert!(!store.payload_path("b").exists());
+    }
+
+    #[test]
+    fn all_pinned_reports_clear_error_and_keeps_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = SqliteCacheStore::open(dir.path()).unwrap();
+        store.store("importante", &[7u8; 16]).unwrap();
+        store.set_pinned("importante", true).unwrap();
+
+        let err = store
+            .ensure_free_space_with(16, |_| Ok(0))
+            .expect_err("sin espacio y sin víctimas debe fallar");
+        let message = err.to_string();
+        assert!(
+            message.contains("espacio libre insuficiente") && message.contains("sin pin"),
+            "error claro: {message}"
+        );
+        assert_eq!(
+            store.load("importante").unwrap(),
+            Some(vec![7u8; 16]),
+            "lo pinneado sobrevive"
+        );
+    }
+}

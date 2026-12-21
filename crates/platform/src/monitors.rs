@@ -11,7 +11,7 @@
 //! The round-trip conversion can deviate by at most 1 pixel (integer
 //! rounding in each direction), the same as Windows does when scaling.
 
-use searsub_contracts::{error, t, tf, Result};
+use snapcue_contracts::{error, t, tf, Result};
 use windows::core::BOOL;
 use windows::Win32::{
     Foundation::{LPARAM, RECT, TRUE},
@@ -199,3 +199,145 @@ pub fn logical_to_physical(monitors: &[MonitorInfo], index: usize, point: Point)
     Ok(monitor.logical_to_physical(point))
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two monitors with different scales: 1920x1080 at 100 % and 2560x1440 at
+    /// 150 % to its right (like a laptop with an external screen).
+    fn mixed() -> Vec<MonitorInfo> {
+        vec![
+            MonitorInfo {
+                device: "\\\\.\\DISPLAY1".to_owned(),
+                physical: Rect {
+                    x: 0,
+                    y: 0,
+                    width: 1920,
+                    height: 1080,
+                },
+                dpi: 96,
+                primary: true,
+            },
+            MonitorInfo {
+                device: "\\\\.\\DISPLAY2".to_owned(),
+                physical: Rect {
+                    x: 1920,
+                    y: 0,
+                    width: 2560,
+                    height: 1440,
+                },
+                dpi: 144,
+                primary: false,
+            },
+        ]
+    }
+
+    #[test]
+    fn scale_and_containment() {
+        let monitors = mixed();
+        assert_eq!(monitors[0].scale(), 1.0);
+        assert!((monitors[1].scale() - 1.5).abs() < 1e-9);
+        assert!(monitors[0].physical.contains(Point { x: 0, y: 0 }));
+        assert!(monitors[0].physical.contains(Point { x: 1919, y: 1079 }));
+        assert!(!monitors[0].physical.contains(Point { x: 1920, y: 0 }));
+        assert!(monitors[1].physical.contains(Point { x: 1920, y: 0 }));
+        assert_eq!(monitor_at(&monitors, Point { x: 1920, y: 0 }), Some(1));
+        assert_eq!(monitor_at(&monitors, Point { x: -1, y: 0 }), None);
+    }
+
+    #[test]
+    fn mixed_dpi_converts_both_directions() {
+        let monitors = mixed();
+        // 256x100 physical px inside the monitor at 150 % → 170x66 logical.
+        let (index, logical) = physical_to_logical(&monitors, Point { x: 2176, y: 100 }).unwrap();
+        assert_eq!(index, 1);
+        assert_eq!(logical, Point { x: 170, y: 66 });
+        // And back: 170x66 logical → 255x99 physical (+1920 origin).
+        let physical = logical_to_physical(&monitors, 1, logical).unwrap();
+        assert_eq!(physical, Point { x: 2175, y: 99 });
+        // The monitor at 100 % does not change scale.
+        let (index, logical) = physical_to_logical(&monitors, Point { x: 640, y: 360 }).unwrap();
+        assert_eq!((index, logical), (0, Point { x: 640, y: 360 }));
+        assert_eq!(
+            logical_to_physical(&monitors, 0, logical).unwrap(),
+            Point { x: 640, y: 360 }
+        );
+    }
+
+    #[test]
+    fn round_trip_stays_within_one_pixel() {
+        let monitors = mixed();
+        for monitor_index in 0..monitors.len() {
+            let monitor = &monitors[monitor_index];
+            for y in (0..monitor.physical.height).step_by(97) {
+                for x in (0..monitor.physical.width).step_by(101) {
+                    let point = Point {
+                        x: monitor.physical.x + x,
+                        y: monitor.physical.y + y,
+                    };
+                    let (index, logical) = physical_to_logical(&monitors, point).unwrap();
+                    assert_eq!(index, monitor_index);
+                    let back = logical_to_physical(&monitors, index, logical).unwrap();
+                    assert!(
+                        (back.x - point.x).abs() <= 1 && (back.y - point.y).abs() <= 1,
+                        "ida y vuelta en {point:?}: {back:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn portrait_left_of_primary_with_negative_origin() {
+        let monitors = vec![
+            MonitorInfo {
+                device: "\\\\.\\DISPLAY1".to_owned(),
+                physical: Rect {
+                    x: 0,
+                    y: 0,
+                    width: 2560,
+                    height: 1440,
+                },
+                dpi: 144,
+                primary: true,
+            },
+            MonitorInfo {
+                device: "\\\\.\\DISPLAY2".to_owned(),
+                physical: Rect {
+                    x: -1080,
+                    y: 0,
+                    width: 1080,
+                    height: 1920,
+                },
+                dpi: 96,
+                primary: false,
+            },
+        ];
+        assert_eq!(
+            physical_to_logical(&monitors, Point { x: -1080, y: 1000 }).unwrap(),
+            (1, Point { x: 0, y: 1000 })
+        );
+        assert_eq!(
+            logical_to_physical(&monitors, 1, Point { x: 540, y: 960 }).unwrap(),
+            Point { x: -540, y: 960 }
+        );
+        // The primary monitor at 150 %: 300x150 physical → 200x100 logical.
+        assert_eq!(
+            physical_to_logical(&monitors, Point { x: 300, y: 150 }).unwrap(),
+            (0, Point { x: 200, y: 100 })
+        );
+        let rect = union(&monitors).unwrap();
+        assert_eq!(
+            (rect.x, rect.y, rect.width, rect.height),
+            (-1080, 0, 3640, 1920)
+        );
+    }
+
+    #[test]
+    fn out_of_desktop_and_bad_index_report_errors() {
+        let monitors = mixed();
+        assert!(physical_to_logical(&monitors, Point { x: 5000, y: 0 }).is_err());
+        assert!(logical_to_physical(&monitors, 9, Point { x: 0, y: 0 }).is_err());
+        assert!(union(&[]).is_none());
+    }
+}

@@ -5,7 +5,7 @@
 //! it first evicts unpinned entries and, if it still does not fit, fails with a
 //! clear error instead of leaving partial writes.
 
-use searsub_contracts::{error, tf, Result};
+use snapcue_contracts::{error, tf, Result};
 use std::{
     os::windows::ffi::OsStrExt,
     path::Path,
@@ -38,3 +38,25 @@ pub fn free_space(path: &Path) -> Result<u64> {
     Ok(available)
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reports_free_space_on_existing_volumes() {
+        let dir = tempfile::tempdir().unwrap();
+        let free = free_space(dir.path()).unwrap();
+        assert!(free > 0, "un volumen real tiene espacio libre");
+
+        // The current working directory is also on a real volume.
+        let from_cwd = free_space(Path::new(".")).unwrap();
+        assert!(from_cwd > 0);
+    }
+
+    #[test]
+    fn nonexistent_path_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("no-existe").join("mas-adentro");
+        assert!(free_space(&missing).is_err());
+    }
+}

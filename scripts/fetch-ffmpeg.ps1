@@ -1,7 +1,7 @@
 # Downloads shared FFmpeg (LGPL) for SnapCue GPU playback and places it in
 # runtime\downloads\ffmpeg-8.1-lgpl-shared (headers, link libraries and DLLs).
 #
-# Without this folder the project still builds (searsub-hwdec remains a stub) and the application uses only FFMS2.
+# Without this folder the project still builds (snapcue-hwdec remains a stub) and the application uses only FFMS2.
 # The folder is not versioned (see .gitignore).
 #
 # Usage: powershell -ExecutionPolicy Bypass -File scripts\fetch-ffmpeg.ps1

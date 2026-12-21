@@ -1,17 +1,17 @@
-﻿whisper.dll â€” procedencia
-=========================
+whisper.dll - provenance
+========================
 
-Compilado desde whisper.cpp b5454 (MIT) con mingw64 (gcc/g++) por
-scripts\build-whisper-mingw.ps1, sin CMake y sin dependencias del runtime de
-Visual C++ (enlaza estÃ¡ticamente libgcc/libstdc++).
+Built from whisper.cpp b5454 (MIT) with mingw64 (gcc/g++) by
+scripts\build-whisper-mingw.ps1, without CMake and without Visual C++
+runtime dependencies (statically links libgcc/libstdc++).
 
-- Fuente: https://github.com/ggml-org/whisper.cpp (tag b5454)
-- Componentes: whisper.cpp (MIT) + ggml (MIT)
-- API exportada: la API C de include/whisper.h (layout verificado contra los
-  valores por defecto de whisper_full_params de ese tag).
-- Backends incluidos: CPU (x86_64) con kernels AVX/AVX2/FMA/AVX512 y
-  llamafile sgemm; sin OpenMP, CUDA ni Metal.
-- Los modelos GGML de Whisper se descargan aparte con
+- Source: https://github.com/ggml-org/whisper.cpp (tag b5454)
+- Components: whisper.cpp (MIT) + ggml (MIT)
+- Exported API: the C API of include/whisper.h (layout verified against the
+  default values of whisper_full_params for that tag).
+- Included backends: CPU (x86_64) with AVX/AVX2/FMA/AVX512 kernels and
+  llamafile sgemm; no OpenMP, CUDA or Metal.
+- The GGML Whisper models are downloaded separately with
   scripts\fetch-whisper-model.ps1 (MIT/OpenAI Whisper weights).
 
-Licencia completa: LICENSE-whisper.cpp.txt
+Full license: LICENSE-whisper.cpp.txt

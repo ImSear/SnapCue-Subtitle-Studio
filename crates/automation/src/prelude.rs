@@ -1,11 +1,11 @@
 //! Lua fragment that sets up the scripts' environment (minimal `aegisub` API).
 //!
 //! Runs once when the host is created. It defines:
-//! - `__searsub_make_subs(lines)`: wraps the line table in the `subs` object
+//! - `__snapcue_make_subs(lines)`: wraps the line table in the `subs` object
 //!   with Automation 4 semantics (`n`, `#subs`, `__index`/
 //!   `__newindex` with negative/zero indices, `append`, `insert`, `delete`,
 //!   `deleterange`) and the `actor`/`name` aliases of each line.
-//! - `__searsub_entries`: registry of declared macros/filters.
+//! - `__snapcue_entries`: registry of declared macros/filters.
 //! - `aegisub.register_macro` / `register_filter` / `log` / `progress` /
 //!   `cancel` / `parse_karaoke_data` / `dialog`.
 //!
@@ -36,12 +36,12 @@ do
     })
   end
 
-  __searsub_entries = {}
+  __snapcue_entries = {}
 
   -- ------------------------------------------------- `subs` object (A4) ----
   -- The `data` table is the same one the host builds: the script changes it
   -- through the object and the host reads it back when finished.
-  __searsub_make_subs = function(data)
+  __snapcue_make_subs = function(data)
     for i = 1, #data do data[i] = wrap_line(data[i]) end
 
     local methods = {}
@@ -285,7 +285,7 @@ do
   aegisub.register_macro = function(name, description, func)
     if type(name) ~= "string" or name == "" then error("automation: macro without a name") end
     if type(func) ~= "function" then error("automation: '" .. tostring(name) .. "' has no function") end
-    __searsub_entries[#__searsub_entries + 1] = {
+    __snapcue_entries[#__snapcue_entries + 1] = {
       name = name, description = tostring(description or ""), kind = "Macro", func = func,
     }
   end
@@ -297,7 +297,7 @@ do
     end
     if type(name) ~= "string" or name == "" then error("automation: filter without a name") end
     if type(func) ~= "function" then error("automation: '" .. tostring(name) .. "' has no function") end
-    __searsub_entries[#__searsub_entries + 1] = {
+    __snapcue_entries[#__snapcue_entries + 1] = {
       name = name, description = tostring(description or ""), kind = "Filter", func = func, conf = conf,
     }
   end
@@ -320,7 +320,7 @@ do
       local unpack_args = unpack or table.unpack
       message = string.format(args[1], unpack_args(args, 2))
     end
-    __searsub_log(message, level)
+    __snapcue_log(message, level)
   end
 
   aegisub.log = log_impl
@@ -332,7 +332,7 @@ do
   -- Text measurement: deterministic approximation (does not use libass) so that
   -- scripts that query it work; see the documentation.
   aegisub.text_extents = function(style, text)
-    return __searsub_text_extents(style, text)
+    return __snapcue_text_extents(style, text)
   end
 
   -- No video loaded: Automation 4 returns both values or nothing.
@@ -347,35 +347,35 @@ do
     return parse_karaoke_data(text)
   end
 
-  include = function(name) return __searsub_include(name) end
+  include = function(name) return __snapcue_include(name) end
 
   aegisub.progress = {
     task = function() end,
     title = function() end,
     set = function() end,
-    is_cancelled = function() return __searsub_cancelled() end,
+    is_cancelled = function() return __snapcue_cancelled() end,
   }
 
-  aegisub.cancel = function() error("__searsub_cancel__") end
+  aegisub.cancel = function() error("__snapcue_cancel__") end
 
   aegisub.dialog = {
     display = function(config, buttons, button_names)
       if type(config) ~= "table" then
         error("aegisub.dialog.display: missing controls table")
       end
-      return __searsub_dialog(config, buttons, button_names)
+      return __snapcue_dialog(config, buttons, button_names)
     end,
     input = function(config)
       if type(config) ~= "table" then
         error("aegisub.dialog.input: missing controls table")
       end
-      local button, results = __searsub_dialog(config, nil, nil)
+      local button, results = __snapcue_dialog(config, nil, nil)
       if button == true then return results end
       return nil
     end,
     open = function(title, default_file, default_dir, wildcards, multiple, _must_exist)
       local initial = tostring(default_file or default_dir or "")
-      local button, results = __searsub_dialog({
+      local button, results = __snapcue_dialog({
         { class = "label", label = tostring(title or "Open file") },
         { class = "edit", name = "__file_open", label = "Archivo:", value = initial, hint = tostring(wildcards or "") },
       }, nil, nil)
@@ -387,7 +387,7 @@ do
     end,
     save = function(title, default_file, default_dir, wildcards, _dont_prompt)
       local initial = tostring(default_file or default_dir or "")
-      local button, results = __searsub_dialog({
+      local button, results = __snapcue_dialog({
         { class = "label", label = tostring(title or "Save file") },
         { class = "edit", name = "__file_save", label = "Archivo:", value = initial, hint = tostring(wildcards or "") },
       }, nil, nil)

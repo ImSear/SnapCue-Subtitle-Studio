@@ -1,4 +1,4 @@
-use searsub_contracts::Time;
+use snapcue_contracts::Time;
 use std::path::{Path, PathBuf};
 pub fn sanitize_component(value: &str) -> String {
     let mut s = String::new();

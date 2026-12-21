@@ -11,13 +11,13 @@
 //! whisper.cpp and sherpa-onnx have a runtime (`available == true`). Qwen3-ASR
 //! 1.7B and Moonshine (other variants) still have no engine.
 //!
-//! On-disk folders (under `%LOCALAPPDATA%\SearSubAI\models`): Whisper models
-//! live in `whisper\<file>` (the same convention as the `searsub` downloader);
+//! On-disk folders (under `%LOCALAPPDATA%\SnapCue\models`): Whisper models
+//! live in `whisper\<file>` (the same convention as the `snapcue` downloader);
 //! the rest live in `<model folder>\`. sherpa-onnx models are downloaded as a
 //! `.tar.bz2` and extracted into that folder.
 
 use crate::speech::LanguageCode;
-use searsub_contracts::{t, tf};
+use snapcue_contracts::{t, tf};
 use serde::{Deserialize, Serialize};
 use std::{
     fs, io,
@@ -178,7 +178,7 @@ pub struct VoiceModel {
 impl VoiceModel {
     /// Model name translated into the current interface language.
     pub fn localized_name(&self) -> String {
-        searsub_contracts::i18n::tr(self.name)
+        snapcue_contracts::i18n::tr(self.name)
     }
 }
 
@@ -508,7 +508,7 @@ static CATALOG: &[VoiceModel] = &[
         available: true,
         license: "MIT",
         source: Some("https://huggingface.co/ggerganov/whisper.cpp"),
-        // Fingerprint of `whisper_spec("base")` in crates/searsub/src/model_download.rs.
+        // Fingerprint of `whisper_spec("base")` in crates/snapcue/src/model_download.rs.
         sha256: Some("60ED5BC3DD14EEA856493D334349B405782DDCAF0028D4B5DF4088345FBA2EFE"),
         file_name: Some("ggml-base.bin"),
         folder: "whisper",
@@ -781,9 +781,9 @@ pub struct InstallState {
     pub location: PathBuf,
 }
 
-/// Application models folder (`%LOCALAPPDATA%\SearSubAI\models`).
+/// Application models folder (`%LOCALAPPDATA%\SnapCue\models`).
 pub fn models_root() -> Option<PathBuf> {
-    searsub_platform::paths::models_dir().ok()
+    snapcue_platform::paths::models_dir().ok()
 }
 
 /// Install state of `model` under `models_root`.
@@ -888,3 +888,218 @@ fn dir_size(path: &Path) -> u64 {
         .sum()
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    const CORTO: f64 = 30.0;
+    const LARGO: f64 = 3600.0;
+    const RAM_BAJA: u64 = 4 * 1024 - 1;
+    const RAM_MEDIA: u64 = 8 * 1024;
+    const RAM_ALTA: u64 = 16 * 1024;
+
+    fn todos_disponibles(_: &VoiceModel) -> bool {
+        true
+    }
+
+    fn solo_qwen(model: &VoiceModel) -> bool {
+        model.id == ID_QWEN3_06B
+    }
+
+    #[test]
+    fn ids_del_catalogo_son_unicos() {
+        let ids: HashSet<&str> = catalog().iter().map(|model| model.id).collect();
+        assert_eq!(ids.len(), catalog().len());
+    }
+
+    #[test]
+    fn cada_modo_tiene_al_menos_un_modelo() {
+        for mode in VoiceMode::TODOS {
+            assert!(!models_for(mode).is_empty(), "{mode:?} sin modelos");
+        }
+    }
+
+    #[test]
+    fn by_id_encuentra_y_rechaza() {
+        assert_eq!(by_id(ID_WHISPER_BASE).map(|model| model.name), Some("Whisper base"));
+        assert!(by_id("no-existe").is_none());
+    }
+
+    #[test]
+    fn disponible_coincide_con_runtime_nativo() {
+        for model in catalog() {
+            assert_eq!(model.available, model.runtime.is_native(), "{}", model.id);
+        }
+    }
+
+    #[test]
+    fn los_modelos_sherpa_tienen_paquete_y_archivos() {
+        for model in catalog().iter().filter(|model| matches!(model.runtime, Runtime::Sherpa(_))) {
+            assert!(model.available, "{}", model.id);
+            assert!(model.download_url.is_some(), "{}", model.id);
+            assert!(!model.files.is_empty(), "{}", model.id);
+            assert!(model.sha256.is_some_and(|hash| hash.len() == 64), "{}", model.id);
+        }
+    }
+
+    #[test]
+    fn el_intermedio_ofrece_los_dos_modelos_manuales() {
+        let ids: Vec<&str> = models_for(VoiceMode::Intermedio).iter().map(|model| model.id).collect();
+        assert_eq!(ids, vec![ID_QWEN3_06B, ID_PARAKEET_V3]);
+    }
+
+    #[test]
+    fn el_sha256_solo_aparece_con_fuente_oficial() {
+        for model in catalog() {
+            if model.sha256.is_some() {
+                assert!(model.source.is_some(), "{}", model.id);
+            }
+        }
+    }
+
+    #[test]
+    fn parakeet_cubre_espanol_y_moonshine_base_no() {
+        let parakeet = by_id(ID_PARAKEET_V3).unwrap();
+        assert!(parakeet.languages.contains(&"es"));
+        assert_eq!(parakeet.languages.len(), 25);
+        assert_eq!(by_id(ID_MOONSHINE_BASE).unwrap().spanish, Spanish::No);
+        assert_eq!(by_id(ID_MOONSHINE_BASE_ES).unwrap().spanish, Spanish::Si);
+    }
+
+    #[test]
+    fn automatico_espanol_elige_parakeet_en_corto_y_largo() {
+        assert_eq!(decide_auto("es", CORTO, RAM_ALTA, true, &todos_disponibles).model.id, ID_PARAKEET_V3);
+        assert_eq!(decide_auto("es-ES", LARGO, RAM_ALTA, true, &todos_disponibles).model.id, ID_PARAKEET_V3);
+    }
+
+    #[test]
+    fn automatico_ingles_elige_parakeet() {
+        assert_eq!(decide_auto("en", LARGO, RAM_MEDIA, false, &todos_disponibles).model.id, ID_PARAKEET_V3);
+    }
+
+    #[test]
+    fn automatico_idioma_fuera_de_parakeet_elige_qwen() {
+        assert_eq!(decide_auto("zh", CORTO, RAM_BAJA, false, &todos_disponibles).model.id, ID_QWEN3_06B);
+    }
+
+    #[test]
+    fn automatico_sin_idioma_usa_qwen_solo_con_audio_largo_ram_y_gpu() {
+        for language in ["", "auto"] {
+            assert_eq!(decide_auto(language, LARGO, RAM_ALTA, true, &todos_disponibles).model.id, ID_QWEN3_06B);
+            assert_eq!(decide_auto(language, LARGO, RAM_ALTA, false, &todos_disponibles).model.id, ID_PARAKEET_V3);
+            assert_eq!(decide_auto(language, LARGO, RAM_BAJA, true, &todos_disponibles).model.id, ID_PARAKEET_V3);
+            assert_eq!(decide_auto(language, CORTO, RAM_ALTA, true, &todos_disponibles).model.id, ID_PARAKEET_V3);
+        }
+    }
+
+    #[test]
+    fn automatico_cae_al_otro_modelo_si_el_elegido_no_tiene_motor() {
+        let pick = decide_auto("es", CORTO, RAM_ALTA, true, &solo_qwen);
+        assert_eq!(pick.model.id, ID_QWEN3_06B);
+        assert!(pick.reason.contains("aún no tiene motor"), "{}", pick.reason);
+    }
+
+    #[test]
+    fn el_catalogo_real_ya_tiene_motor_en_intermedio() {
+        let pick = pick_auto_explained("es", CORTO, RAM_ALTA, true);
+        assert_eq!(pick.model.id, ID_PARAKEET_V3);
+        assert!(!pick.reason.contains("no tiene motor"), "{}", pick.reason);
+        assert_eq!(pick_auto("zh", LARGO, RAM_BAJA, false).id, ID_QWEN3_06B);
+    }
+
+    #[test]
+    fn recomendacion_por_ram() {
+        let todos = |mode_ram: u64| decide_mode(mode_ram, CORTO, &todos_disponibles).0;
+        assert_eq!(todos(RAM_BAJA), VoiceMode::Rapido);
+        assert_eq!(todos(RAM_MEDIA), VoiceMode::Intermedio);
+        assert_eq!(todos(RAM_ALTA), VoiceMode::Supremo);
+        // With the real engines, Supreme still has no engine and Intermediate is recommended.
+        assert_eq!(recommend_mode(RAM_ALTA, LARGO), VoiceMode::Intermedio);
+        assert!(recommend_mode_reason(RAM_ALTA, LARGO).contains("Todavía no hay motor para Supremo"));
+        // With little RAM it stays on Fast, which already has several engines.
+        assert_eq!(recommend_mode(RAM_BAJA, CORTO), VoiceMode::Rapido);
+    }
+
+    #[test]
+    fn seleccion_por_omision() {
+        let selection = VoiceSelection::default();
+        assert_eq!(selection.mode, VoiceMode::Intermedio);
+        assert_eq!(selection.intermedio, IntermedioChoice::Auto);
+        assert_eq!(selection.rapido_model, ID_WHISPER_BASE);
+    }
+
+    #[test]
+    fn seleccion_tolera_ids_desconocidos() {
+        let selection = VoiceSelection::from_json_tolerant(
+            r#"{"mode":"desconocido","intermedio":{"Manual":"id-raro"},"rapido_model":"xx"}"#,
+        );
+        assert_eq!(selection, VoiceSelection::default());
+    }
+
+    #[test]
+    fn seleccion_rechaza_manual_de_otro_modo() {
+        let selection = VoiceSelection::from_json_tolerant(r#"{"intermedio":{"Manual":"moonshine-base"}}"#);
+        assert_eq!(selection.intermedio, IntermedioChoice::Auto);
+    }
+
+    #[test]
+    fn seleccion_valida_se_conserva() {
+        let selection = VoiceSelection {
+            mode: VoiceMode::Rapido,
+            intermedio: IntermedioChoice::Manual(ID_PARAKEET_V3.to_owned()),
+            rapido_model: ID_MOONSHINE_TINY.to_owned(),
+        };
+        let text = serde_json::to_string(&selection).unwrap();
+        assert_eq!(VoiceSelection::from_json_tolerant(&text), selection);
+    }
+
+    #[test]
+    fn json_roto_da_la_seleccion_por_omision() {
+        assert_eq!(VoiceSelection::from_json_tolerant("{no es json"), VoiceSelection::default());
+    }
+
+    #[test]
+    fn estado_whisper_en_carpeta_temporal() {
+        let root = tempfile::tempdir().unwrap();
+        let model = by_id(ID_WHISPER_BASE).unwrap();
+        assert!(!install_state(root.path(), model).installed);
+
+        let dir = root.path().join("whisper");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("ggml-base.bin.part"), vec![0u8; 3]).unwrap();
+        assert!(!install_state(root.path(), model).installed, "un .part no cuenta");
+
+        fs::write(dir.join("ggml-base.bin"), vec![0u8; 10]).unwrap();
+        let state = install_state(root.path(), model);
+        assert!(state.installed);
+        assert_eq!(state.size_bytes, 10);
+
+        // The file (10 bytes) and its `.part` (3 bytes) are deleted.
+        assert_eq!(remove_install(root.path(), model).unwrap(), 13);
+        assert!(!install_state(root.path(), model).installed);
+        assert!(!dir.exists(), "la carpeta whisper vacía se quita");
+        assert_eq!(remove_install(root.path(), model).unwrap(), 0);
+    }
+
+    #[test]
+    fn estado_de_carpeta_de_otro_modelo_en_carpeta_temporal() {
+        let root = tempfile::tempdir().unwrap();
+        let model = by_id(ID_MOONSHINE_BASE).unwrap();
+        let dir = root.path().join(model.folder);
+        fs::create_dir_all(&dir).unwrap();
+        // Required files are missing: it is not installed yet.
+        fs::write(dir.join("encoder_model.ort"), vec![0u8; 5]).unwrap();
+        assert!(!install_state(root.path(), model).installed);
+        for file in model.files {
+            fs::write(dir.join(file.name), vec![0u8; 5]).unwrap();
+        }
+        let state = install_state(root.path(), model);
+        assert!(state.installed);
+        assert_eq!(state.size_bytes, 15);
+
+        assert_eq!(remove_install(root.path(), model).unwrap(), 15);
+        assert!(!dir.exists());
+        assert!(!install_state(root.path(), model).installed);
+    }
+}

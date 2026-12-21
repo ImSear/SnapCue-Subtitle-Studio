@@ -1,5 +1,5 @@
-use searsub_contracts::{t, tf, Cancellation, MediaService, MockMedia, Time};
-use searsub_editor::{EditorSession, GridSelection};
+use snapcue_contracts::{t, tf, Cancellation, MediaService, MockMedia, Time};
+use snapcue_editor::{EditorSession, GridSelection};
 use std::path::PathBuf;
 #[derive(Debug, Default)]
 pub struct AppState {

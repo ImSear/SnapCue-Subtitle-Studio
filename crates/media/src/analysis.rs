@@ -15,7 +15,7 @@
 //! the UI's decision.
 
 use rustfft::{num_complex::Complex32, FftPlanner};
-use searsub_contracts::{error, t, tf, AudioBuffer, Result, WaveformPeaks};
+use snapcue_contracts::{error, t, tf, AudioBuffer, Result, WaveformPeaks};
 use std::f32::consts::PI;
 
 /// Computes min/max/RMS peaks in `buckets` blocks over the mono mix.

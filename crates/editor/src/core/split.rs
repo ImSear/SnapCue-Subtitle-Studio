@@ -174,3 +174,100 @@ pub fn split_ass_text(text: &str, cursor: Option<usize>, fraction: f64) -> (Stri
     (first, format!("{carried}{right}"))
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::EditorSession;
+    use snapcue_contracts::{Document, SubtitleLine, Time};
+
+    #[test]
+    fn el_cursor_parte_sin_contar_las_etiquetas_iniciales_y_las_repite() {
+        let (a, b) = split_ass_text("{\\i1}Hola mundo", Some(4), 0.9);
+        assert_eq!(a, "{\\i1}Hola");
+        assert_eq!(b, "{\\i1} mundo");
+    }
+
+    #[test]
+    fn una_etiqueta_del_medio_no_se_parte_y_lo_activo_se_arrastra() {
+        // "Hola {\i1}mundo": index 7 falls on the 'i' of {\i1}.
+        let (a, b) = split_ass_text("Hola {\\i1}mundo", Some(7), 0.5);
+        assert_eq!(a, "Hola ");
+        assert_eq!(b, "{\\i1}mundo");
+
+        let (a, b) = split_ass_text("{\\i1}Hola{\\b1}mundo", Some(4), 0.5);
+        assert_eq!(a, "{\\i1}Hola");
+        assert_eq!(b, "{\\i1}{\\b1}mundo");
+    }
+
+    #[test]
+    fn sin_cursor_el_salto_ass_separa_y_si_no_hay_se_reparte_el_tiempo() {
+        let (a, b) = split_ass_text("{\\i1}Hola mundo\\Nsegunda parte", None, 0.1);
+        assert_eq!(a, "{\\i1}Hola mundo");
+        assert_eq!(b, "{\\i1}segunda parte");
+
+        let (a, b) = split_ass_text("ABCDEFGH", None, 0.25);
+        assert_eq!(a, "AB");
+        assert_eq!(b, "CDEFGH");
+    }
+
+    #[test]
+    fn con_cursor_el_salto_no_manda_y_un_reset_no_deja_la_cursiva_puesta() {
+        let (a, b) = split_ass_text("{\\i1}Hola\\Nmundo", Some(2), 0.9);
+        assert_eq!(a, "{\\i1}Ho");
+        assert_eq!(b, "{\\i1}la\\Nmundo");
+
+        // After {\i0}, italics are no longer active.
+        let (a, b) = split_ass_text("{\\i1}Hola{\\i0} mundo", Some(9), 0.5);
+        assert_eq!(a, "{\\i1}Hola{\\i0}");
+        assert_eq!(b, "{\\i0} mundo");
+    }
+
+    #[test]
+    fn split_line_at_es_un_solo_paso_y_conserva_el_resto_de_la_linea() {
+        let mut session = EditorSession::new(Document::default());
+        let id = session.insert_line(
+            SubtitleLine {
+                start: Time::from_ms(1_000),
+                end: Time::from_ms(3_000),
+                style: "Dialogo".into(),
+                actor: "Ana".into(),
+                margin_l: "8".into(),
+                margin_r: "9".into(),
+                margin_v: "10".into(),
+                effect: "fx".into(),
+                layer: 4,
+                text: "{\\i1}Hola mundo".into(),
+                ..SubtitleLine::default()
+            },
+            None,
+        );
+        let before = session.document().lines.clone();
+        let (first, second) = session
+            .split_line_at(id, Time::from_ms(1_500), Some(4))
+            .expect("corta");
+        assert_eq!(first, id);
+        assert_eq!(session.document().lines.len(), 2);
+        let left = &session.document().lines[0];
+        let right = &session.document().lines[1];
+        assert_eq!(left.end, Time::from_ms(1_500));
+        assert_eq!(right.start, Time::from_ms(1_500));
+        assert_eq!(right.id, second);
+        assert_eq!(left.text, "{\\i1}Hola");
+        assert_eq!(right.text, "{\\i1} mundo");
+        for line in [left, right] {
+            assert_eq!(line.style, "Dialogo");
+            assert_eq!(line.actor, "Ana");
+            assert_eq!(line.margin_l, "8");
+            assert_eq!(line.margin_r, "9");
+            assert_eq!(line.margin_v, "10");
+            assert_eq!(line.effect, "fx");
+            assert_eq!(line.layer, 4);
+        }
+        assert!(session.undo());
+        assert_eq!(session.document().lines, before);
+        assert!(session.redo());
+        assert_eq!(session.document().lines[0].text, "{\\i1}Hola");
+        assert_eq!(session.document().lines[1].text, "{\\i1} mundo");
+        assert_eq!(session.document().lines[1].id, second);
+    }
+}

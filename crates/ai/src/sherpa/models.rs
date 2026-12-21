@@ -1,15 +1,15 @@
 //! Discovery of the sherpa-onnx shared libraries and model directories.
 //!
 //! The application owns two well-known locations:
-//! - DLLs: `SEARSUB_SHERPA_DLL` (file) / `SEARSUB_SHERPA_DIR` (directory), next
+//! - DLLs: `SNAPCUE_SHERPA_DLL` (file) / `SNAPCUE_SHERPA_DIR` (directory), next
 //!   to the executable (`sherpa-onnx\`) and, in a development checkout,
 //!   `runtime\downloads\sherpa-onnx\`.
-//! - Models: `%LOCALAPPDATA%\SearSubAI\models\<carpeta>` (what the in-app
+//! - Models: `%LOCALAPPDATA%\SnapCue\models\<carpeta>` (what the in-app
 //!   downloader writes) and, in development, `runtime\downloads\sherpa-models\`.
 
 use super::ffi::find_dll_dir;
 use crate::models::voice_modes::{self, VoiceModel};
-use searsub_contracts::{t, tf};
+use snapcue_contracts::{t, tf};
 use std::path::{Path, PathBuf};
 
 /// Model family understood by the sherpa-onnx offline recognizer.
@@ -71,7 +71,7 @@ pub fn family_for_id(id: &str) -> Option<SherpaFamily> {
 
 /// Directory containing `sherpa-onnx-c-api.dll`.
 pub fn dll_dir() -> Option<PathBuf> {
-    if let Some(file) = std::env::var_os("SEARSUB_SHERPA_DLL") {
+    if let Some(file) = std::env::var_os("SNAPCUE_SHERPA_DLL") {
         let file = PathBuf::from(file);
         if let Some(parent) = file.parent() {
             if let Some(dir) = find_dll_dir(parent) {
@@ -80,7 +80,7 @@ pub fn dll_dir() -> Option<PathBuf> {
         }
     }
     let candidates = [
-        std::env::var_os("SEARSUB_SHERPA_DIR").map(PathBuf::from),
+        std::env::var_os("SNAPCUE_SHERPA_DIR").map(PathBuf::from),
         std::env::current_exe()
             .ok()
             .and_then(|exe| exe.parent().map(|dir| dir.join("sherpa-onnx"))),
@@ -98,12 +98,9 @@ pub fn dll_dir() -> Option<PathBuf> {
                 .join("downloads")
                 .join("sherpa-onnx"),
         ),
-        std::env::var_os("LOCALAPPDATA").map(|base| {
-            PathBuf::from(base)
-                .join("SearSubAI")
-                .join("runtime")
-                .join("sherpa-onnx")
-        }),
+        snapcue_platform::paths::data_dir()
+            .ok()
+            .map(|dir| dir.join("runtime").join("sherpa-onnx")),
     ];
     for candidate in candidates.into_iter().flatten() {
         if let Some(dir) = find_dll_dir(&candidate) {
@@ -136,7 +133,7 @@ fn dev_root() -> PathBuf {
 pub fn model_dir_for(id: &str) -> Option<PathBuf> {
     let model = voice_modes::by_id(id)?;
     let roots = [
-        std::env::var_os("SEARSUB_SHERPA_MODELS").map(PathBuf::from),
+        std::env::var_os("SNAPCUE_SHERPA_MODELS").map(PathBuf::from),
         voice_modes::models_root(),
         std::env::current_exe()
             .ok()
@@ -218,3 +215,41 @@ pub fn availability(id: &str) -> Availability {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn catalog_ids_map_to_the_right_family() {
+        assert_eq!(
+            family_for_id("parakeet-tdt-0.6b-v3"),
+            Some(SherpaFamily::ParakeetTdt)
+        );
+        assert_eq!(
+            family_for_id("sensevoice-small"),
+            Some(SherpaFamily::SenseVoice)
+        );
+        assert_eq!(
+            family_for_id("moonshine-base-es"),
+            Some(SherpaFamily::Moonshine)
+        );
+        assert_eq!(
+            family_for_id("qwen3-asr-0.6b"),
+            Some(SherpaFamily::Qwen3Asr)
+        );
+        assert_eq!(family_for_id("whisper-base"), None);
+        assert_eq!(family_for_id("qwen3-asr-1.7b"), None);
+        assert_eq!(family_for_id("no-existe"), None);
+    }
+
+    #[test]
+    fn an_unknown_model_is_never_available() {
+        let state = availability("no-existe");
+        assert!(!state.ready);
+        assert!(
+            state.reason.contains("no está en el catálogo"),
+            "{}",
+            state.reason
+        );
+    }
+}

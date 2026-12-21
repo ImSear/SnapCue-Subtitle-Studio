@@ -1,0 +1,51 @@
+[package]
+name = "snapcue"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "SnapCue: Subtitle Studio, editor de subtítulos (egui/eframe/wgpu) sobre los servicios reales"
+
+[[bin]]
+name = "snapcue"
+path = "src/main.rs"
+
+[dependencies]
+snapcue-qc.workspace = true
+snapcue-frame.workspace = true
+snapcue-contracts.workspace = true
+snapcue-editor.workspace = true
+snapcue-platform.workspace = true
+snapcue-app.workspace = true
+snapcue-hwdec = { path = "../hwdec" }
+snapcue-ai.workspace = true
+snapcue-ui.workspace = true
+snapcue-storage.workspace = true
+snapcue-media.workspace = true
+snapcue-render.workspace = true
+eframe.workspace = true
+egui-phosphor.workspace = true
+wgpu.workspace = true
+rfd.workspace = true
+arboard.workspace = true
+image.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+reqwest.workspace = true
+sha2 = "0.10"
+bzip2 = "0.6"
+tar = "0.4"
+
+[target.'cfg(windows)'.dependencies]
+egui-winit = { version = "0.33.3", default-features = false, features = ["accesskit", "clipboard", "links"] }
+# Zero-copy video (gpu_share.rs): Vulkan queries with the same ash as wgpu-hal, and the HANDLE type of the `windows`
+# version wgpu-hal takes for imports.
+ash = { version = "0.38", default-features = false }
+windows-hal = { package = "windows", version = "0.58", default-features = false, features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Graphics_Dxgi"] }
+
+[dev-dependencies]
+snapcue-media.workspace = true
+tempfile.workspace = true
+pollster = "0.4"
+
+[build-dependencies]
+embed-resource = "3"

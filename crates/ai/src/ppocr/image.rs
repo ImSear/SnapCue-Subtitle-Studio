@@ -33,6 +33,13 @@ impl ColorImage {
         Ok(Self { width, height, rgb })
     }
 
+    #[cfg(test)]
+    #[inline]
+    pub(crate) fn pixel(&self, x: u32, y: u32) -> [u8; 3] {
+        let index = (y as usize * self.width as usize + x as usize) * 3;
+        [self.rgb[index], self.rgb[index + 1], self.rgb[index + 2]]
+    }
+
     /// Crops the rectangle `[x0, x1) x [y0, y1)`; the coordinates must
     /// be inside the image and satisfy `x0 < x1`, `y0 < y1`.
     pub(crate) fn crop(&self, x0: u32, y0: u32, x1: u32, y1: u32) -> Self {
@@ -88,3 +95,39 @@ pub(crate) fn resize_bilinear(src: &ColorImage, dst_w: u32, dst_h: u32) -> Vec<u
     out
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rgba_to_rgb_and_crop() {
+        // 2x1 pixels: red and green (with alpha ignored).
+        let rgba = [255u8, 0, 0, 255, 0, 255, 0, 128];
+        let image = ColorImage::from_rgba8(2, 1, &rgba).unwrap();
+        assert_eq!(image.rgb, vec![255, 0, 0, 0, 255, 0]);
+        assert_eq!(image.pixel(1, 0), [0, 255, 0]);
+        let crop = image.crop(1, 0, 2, 1);
+        assert_eq!((crop.width, crop.height), (1, 1));
+        assert_eq!(crop.rgb, vec![0, 255, 0]);
+    }
+
+    #[test]
+    fn resize_keeps_solid_color() {
+        let image = ColorImage::from_rgb8(2, 2, vec![7, 8, 9, 7, 8, 9, 7, 8, 9, 7, 8, 9]).unwrap();
+        let resized = resize_bilinear(&image, 5, 3);
+        assert_eq!(resized.len(), 5 * 3 * 3);
+        assert!(resized.chunks_exact(3).all(|p| p == [7, 8, 9]));
+    }
+
+    #[test]
+    fn resize_identity_is_a_copy() {
+        let image = ColorImage::from_rgb8(2, 1, vec![1, 2, 3, 4, 5, 6]).unwrap();
+        assert_eq!(resize_bilinear(&image, 2, 1), image.rgb);
+    }
+
+    #[test]
+    fn reject_wrong_sizes() {
+        assert!(ColorImage::from_rgb8(2, 2, vec![0; 6]).is_err());
+        assert!(ColorImage::from_rgba8(1, 1, &[0; 3]).is_err());
+    }
+}

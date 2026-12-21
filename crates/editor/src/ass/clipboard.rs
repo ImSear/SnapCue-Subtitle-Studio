@@ -2,7 +2,7 @@
 //!
 //! Used by copy, cut and paste so lines can travel through the system clipboard to and from any text editor.
 
-use searsub_contracts::{SubtitleLine, Time};
+use snapcue_contracts::{SubtitleLine, Time};
 
 /// Field order of the text form (the standard ASS v4+ event format).
 pub const CLIPBOARD_FORMAT: [&str; 10] =
@@ -70,3 +70,42 @@ fn parse_event_line(raw: &str) -> Option<SubtitleLine> {
     })
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SAMPLE: &str = "Dialogue: 0,0:04:25.67,0:04:26.43,Dialogues,,0,0,0,,¿Qué?\n\
+Dialogue: 0,0:04:33.93,0:04:34.47,Dialogues,,0,0,0,,¡Rápido!\r\n\
+Dialogue: 0,0:04:34.63,0:04:35.57,Dialogues,,0,0,0,,¡Refúgiense dentro del tesoro supremo!\n\
+Dialogue: 0,0:04:44.50,0:04:45.40,Dialogues,,0,0,0,,Ancestros Demonio,";
+
+    #[test]
+    fn the_example_lines_are_read_with_their_times_style_and_text() {
+        let lines = text_to_lines(SAMPLE);
+        assert_eq!(lines.len(), 4);
+        assert_eq!(lines[0].start.ass(), "0:04:25.67");
+        assert_eq!(lines[1].end.ass(), "0:04:34.47");
+        assert_eq!(lines[2].style, "Dialogues");
+        assert_eq!(lines[3].text, "Ancestros Demonio,", "commas inside the text are kept");
+        assert!(lines.iter().all(|l| !l.comment));
+    }
+
+    #[test]
+    fn writing_and_reading_back_gives_the_same_lines() {
+        let lines = text_to_lines(SAMPLE);
+        let again = text_to_lines(&lines_to_text(&lines));
+        assert_eq!(lines, again);
+        assert_eq!(lines_to_text(&lines).lines().next().unwrap(), SAMPLE.lines().next().unwrap());
+    }
+
+    #[test]
+    fn comments_and_garbage() {
+        let lines = text_to_lines("Comment: 1,0:00:01.00,0:00:02.00,Default,Bob,0,0,0,fx,{\\an8}Hi\nhello\nDialogue: 0,bad,0:00:02.00,Default,,0,0,0,,x\nDialogue: 0,0:00:01.00");
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].comment);
+        assert_eq!(lines[0].layer, 1);
+        assert_eq!(lines[0].actor, "Bob");
+        assert_eq!(lines[0].effect, "fx");
+        assert_eq!(lines[0].text, "{\\an8}Hi");
+    }
+}

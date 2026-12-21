@@ -117,7 +117,10 @@ $includes = @(
     "-I", (Join-Path $src "ggml\src\ggml-cpu"),
     "-I", $build
 )
-$whisperDefs = @("-DWHISPER_SHARED", "-DWHISPER_BUILD", '-DWHISPER_VERSION=\"1.9.5-dev\"')
+# A forced header keeps the quotes intact in Windows PowerShell and PowerShell 7.
+$versionHeader = Join-Path $build "snapcue-whisper-version.h"
+Set-Content -LiteralPath $versionHeader -Value '#define WHISPER_VERSION "1.9.5-dev"' -Encoding ASCII
+$whisperDefs = @("-DWHISPER_SHARED", "-DWHISPER_BUILD", "-include", $versionHeader)
 
 $objects = @()
 $failed = @()
@@ -126,7 +129,7 @@ function Compile-One([string]$relative, [string]$compiler, [string[]]$extra) {
     $name = ($relative -replace '[/\\]', '_') + ".o"
     $obj = Join-Path $objDir $name
     $std = if ($compiler -eq $gcc) { "-std=c11" } else { "-std=c++17" }
-    $argv = @("-O2", $std, "-c", $full, "-o", $obj) + $extra + $commonDefs + $includes
+    $argv = @("-O2", "-ffile-prefix-map=$src=whisper.cpp", $std, "-c", $full, "-o", $obj) + $extra + $commonDefs + $includes
     $log = Join-Path $build ("compile_" + $name + ".log")
     & $compiler @argv 2>&1 | Out-File -FilePath $log -Encoding utf8
     if ($LASTEXITCODE -ne 0) {

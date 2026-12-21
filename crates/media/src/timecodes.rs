@@ -6,7 +6,7 @@
 //!   inclusive) for VFR segments. Without ranges the number of
 //!   frames cannot be inferred: the caller uses [`cfr_timecodes`].
 
-use searsub_contracts::{error, t, tf, Result, Time};
+use snapcue_contracts::{error, t, tf, Result, Time};
 use std::{fs, io::Write, path::Path};
 
 /// Writes a v2 file with the given timecodes (ms with 3 decimals).
@@ -197,3 +197,110 @@ fn write_atomic(path: &Path, text: &str) -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn output(name: &str) -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(name);
+        (dir, path)
+    }
+
+    #[test]
+    fn v2_parses_comments_blank_lines_bom_and_crlf() {
+        let text = "\u{feff}# timecode format v2\r\n0.000\r\n\r\n40.000\r\n# nota\r\n80.500\r\n";
+        assert_eq!(
+            parse_timecodes(text).unwrap(),
+            vec![Time(0), Time(40_000), Time(80_500)]
+        );
+    }
+
+    #[test]
+    fn v2_rejects_invalid_and_empty_input() {
+        let err = parse_timecodes("# timecode format v2\nhola\n").expect_err("valor inválido");
+        assert!(err.to_string().contains("valor inválido"), "{err}");
+        let err = parse_timecodes("").expect_err("vacío");
+        assert!(err.to_string().contains("vacío"), "{err}");
+        let err = parse_timecodes("# timecode format v2\n").expect_err("sin fotogramas");
+        assert!(err.to_string().contains("sin fotogramas"), "{err}");
+        let err = parse_timecodes("# formato raro\n").expect_err("desconocido");
+        assert!(err.to_string().contains("desconocido"), "{err}");
+    }
+
+    #[test]
+    fn v1_range_uses_default_assume_before_it() {
+        // 50 fps on frames 1..3; 30 fps by default before the range.
+        let times = parse_timecodes("# timecode format v1\n1,3,50\n").unwrap();
+        assert_eq!(times, vec![Time(0), Time(20_000), Time(40_000)]);
+    }
+
+    #[test]
+    fn v1_uses_assume_before_the_first_range() {
+        let times = parse_timecodes("# timecode format v1\nAssume 25\n2,3,50\n").unwrap();
+        assert_eq!(times, vec![Time(0), Time(40_000), Time(60_000)]);
+    }
+
+    #[test]
+    fn v1_rejects_overlaps_and_points_to_helper_without_ranges() {
+        let err = parse_timecodes("# timecode format v1\n1,5,25\n4,8,50\n").expect_err("solape");
+        assert!(err.to_string().contains("solapados"), "{err}");
+        let err = parse_timecodes("# timecode format v1\nAssume 23.976\n").expect_err("cfr");
+        assert!(err.to_string().contains("cfr_timecodes"), "{err}");
+    }
+
+    #[test]
+    fn cfr_timecodes_matches_25fps_exactly() {
+        assert_eq!(
+            cfr_timecodes(3, 25.0).unwrap(),
+            vec![Time(0), Time(40_000), Time(80_000)]
+        );
+        assert!(cfr_timecodes(3, 0.0).is_err());
+    }
+
+    #[test]
+    fn writes_v2_that_reads_back_equal() {
+        let (_dir, path) = output("salida.tc");
+        let source = vec![Time(0), Time(40_000), Time(1_234_567)];
+        write_timecodes_v2(&path, &source).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.starts_with("# timecode format v2\n"));
+        assert_eq!(parse_timecodes(&text).unwrap(), source);
+        assert!(write_timecodes_v2(&path, &[]).is_err());
+    }
+
+    #[test]
+    fn writes_v1_cfr_header() {
+        let (_dir, path) = output("cfr.tc");
+        write_timecodes_v1_cfr(&path, 25.0).unwrap();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "# timecode format v1\nAssume 25\n"
+        );
+        assert!(write_timecodes_v1_cfr(&path, -1.0).is_err());
+    }
+
+    #[test]
+    fn v1_assume_expands_to_the_video_frames() {
+        let text = "# timecode format v1\nAssume 25\n";
+        assert_eq!(assume_fps(text), Some(25.0));
+        assert_eq!(
+            parse_timecodes_for_frames(text, 3).unwrap(),
+            vec![Time(0), Time(40_000), Time(80_000)]
+        );
+        // With ranges, the normal parser wins (the Assume is the previous value).
+        let ranged = "# timecode format v1\nAssume 30\n2,3,50\n";
+        assert_eq!(
+            parse_timecodes_for_frames(ranged, 3).unwrap(),
+            vec![Time(0), Time(33_333), Time(53_333)]
+        );
+        // v2 has no Assume and is read as is.
+        let v2 = "# timecode format v2\n0.000\n40.000\n";
+        assert_eq!(assume_fps(v2), None);
+        assert_eq!(
+            parse_timecodes_for_frames(v2, 2).unwrap(),
+            vec![Time(0), Time(40_000)]
+        );
+    }
+}

@@ -7,7 +7,7 @@
 
 use crate::lens::LensClient;
 use crate::ppocr::{ColorImage, PpOcr};
-use searsub_contracts::{t, tf, Cancellation, OcrResult};
+use snapcue_contracts::{t, tf, Cancellation, OcrResult};
 
 /// Available OCR engine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -122,3 +122,40 @@ fn encode_png(image: &ColorImage) -> Result<Vec<u8>, String> {
     Ok(png)
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_map_to_kinds_and_back() {
+        assert_eq!(OcrEngineKind::from_name("ppocrv5"), Some(OcrEngineKind::PpOcrV5));
+        assert_eq!(OcrEngineKind::from_name(" PP-OCRv5 "), Some(OcrEngineKind::PpOcrV5));
+        assert_eq!(OcrEngineKind::from_name("Lens"), Some(OcrEngineKind::GoogleLens));
+        assert_eq!(OcrEngineKind::from_name("google-lens"), Some(OcrEngineKind::GoogleLens));
+        assert_eq!(OcrEngineKind::from_name("desconocido"), None);
+        for kind in OcrEngineKind::all() {
+            assert_eq!(OcrEngineKind::from_name(kind.name()), Some(kind));
+            assert!(!kind.label().is_empty());
+        }
+    }
+
+    #[test]
+    fn default_name_falls_back_to_ppocrv5() {
+        // Without PP-OCRv5 models installed loading fails, but the chosen engine
+        // must be the local one, not Lens.
+        let error = OcrEngine::from_name("").err();
+        if let Some(message) = error {
+            assert!(message.contains("PP-OCRv5"), "{message}");
+        }
+    }
+
+    #[test]
+    fn png_encoding_roundtrips_the_pixels() {
+        let image = ColorImage::from_rgb8(2, 2, vec![10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120])
+            .expect("imagen");
+        let png = encode_png(&image).expect("PNG");
+        let decoded = image::load_from_memory(&png).expect("decodificar").to_rgb8();
+        assert_eq!(decoded.dimensions(), (2, 2));
+        assert_eq!(decoded.into_raw(), image.rgb);
+    }
+}

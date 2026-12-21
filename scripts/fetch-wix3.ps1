@@ -49,7 +49,7 @@ https://github.com/wixtoolset/wix3/releases/tag/wix3141rtm
 
 License: Microsoft Reciprocal License (MS-RL), free of charge and without the Open Source
 Maintenance Fee required by WiX v4+. `candle` and `light` are used from this
-directory to build dist\SearSubAI-<version>-x64.msi
+directory to build dist\SnapCue-<version>-x64.msi
 (scripts\make-installer.ps1); nothing is installed on the system.
 "@
 Set-Content -LiteralPath (Join-Path $Out "PROVENANCE-wix3.md") -Value $notice -Encoding UTF8

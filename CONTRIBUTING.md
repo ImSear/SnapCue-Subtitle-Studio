@@ -14,7 +14,7 @@ scripts\fetch-ffms2.ps1          # FFMS2 5.0 (video and audio decoding)
 scripts\fetch-libass-msys2.ps1   # libass and its dependencies
 scripts\fetch-ppocrv5.ps1        # OCR models
 scripts\fetch-ffmpeg.ps1         # optional: GPU playback (Direct3D 11 decoding)
-cargo build --release -p searsub
+cargo build --release -p snapcue
 ```
 
 On Windows, run `cargo` with the environment variable `NoDefaultCurrentDirectoryInExePath` **unset**; otherwise the
@@ -22,17 +22,17 @@ LuaJIT build of `mlua` fails.
 
 ## Layout
 
-- `crates/searsub/src/` (including `gui/`, `theme`, `settings`, `shortcuts`, `ocr_panel`, `voice_panel`, `gallery`,
+- `crates/snapcue/src/` (including `gui/`, `theme`, `settings`, `shortcuts`, `ocr_panel`, `voice_panel`, `gallery`,
   `screen_picker`) and `crates/ui` hold the interface.
 - `crates/contracts`, `media`, `render`, `storage`, `platform`, `automation`, `app`, `editor`, `hwdec`, `ai` and
-  `crates/searsub/src/{core,ports_real,migrate}.rs` hold the engine, the services and the application core.
+  `crates/snapcue/src/{core,ports_real,migrate}.rs` hold the engine, the services and the application core.
 - Keep the two sides apart: interface code reaches into engine crates only through their public API, and a change that
   needs a new contract is made in the owning crate first.
 
 ## Conventions
 
 - User-visible text is written in Spanish in the source, wrapped in `t!` / `tf!`, with its English entry in
-  `crates/searsub/src/i18n/shards/` (see [`docs/i18n-guide.md`](docs/i18n-guide.md)). Comments and developer messages
+  `crates/snapcue/src/i18n/shards/` (see [`docs/i18n-guide.md`](docs/i18n-guide.md)). Comments and developer messages
   are in English.
 - The `.ass` files the application writes are UTF-8 with a byte order mark and use English names.
 - Do not compare the application with, or name, other subtitle editors in the interface, the documentation or the

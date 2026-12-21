@@ -4,7 +4,7 @@
 //! (config, dialogues.json, orphans, posters) is imported with an explicit
 //! copy to a new destination; the originals remain intact.
 
-use searsub_contracts::{error, tf, Result};
+use snapcue_contracts::{error, tf, Result};
 use std::{
     fs,
     path::{Path, PathBuf},

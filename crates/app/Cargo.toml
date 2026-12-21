@@ -1,12 +1,14 @@
 ﻿[package]
-name = "searsub-app"
+name = "snapcue-app"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 [dependencies]
-searsub-contracts.workspace = true
-searsub-automation.workspace = true
-searsub-editor.workspace = true
-searsub-media.workspace = true
-searsub-platform.workspace = true
-searsub-render.workspace = true
+snapcue-contracts.workspace = true
+snapcue-automation.workspace = true
+snapcue-editor.workspace = true
+snapcue-media.workspace = true
+snapcue-platform.workspace = true
+snapcue-render.workspace = true
+[dev-dependencies]
+tempfile.workspace = true

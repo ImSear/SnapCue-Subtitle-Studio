@@ -9,7 +9,7 @@ use super::{LanguageCode, SpeechEngine, SpeechOptions, SpeechSegment};
 use crate::whisper::{
     TranscribeOptions, VadOptions as WhisperVad, WhisperEngine, WhisperError, DEFAULT_THREADS,
 };
-use searsub_contracts::{error, t, Cancellation, Error, Result, Time};
+use snapcue_contracts::{error, t, Cancellation, Error, Result, Time};
 use std::path::{Path, PathBuf};
 
 /// Recommended span for [`transcribe_chunked`](super::transcribe_chunked):

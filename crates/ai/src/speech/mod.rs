@@ -17,7 +17,7 @@ pub mod mock;
 pub mod whisper_speech;
 
 use crate::vad::EnergyVadParams;
-use searsub_contracts::{Cancellation, Result, Time};
+use snapcue_contracts::{Cancellation, Result, Time};
 
 pub use chunking::{plan_chunks, transcribe_chunked, transcribe_chunked_streaming, Chunk};
 pub use mock::MockSpeech;
@@ -142,3 +142,22 @@ pub trait SpeechEngine {
     fn unload(&mut self);
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn language_code_is_normalized() {
+        let code = LanguageCode::new("  ZH_cn ");
+        assert_eq!(code.as_str(), "zh-cn");
+        assert_eq!(code.primary(), "zh");
+        assert_eq!(LanguageCode::new("es").primary(), "es");
+    }
+
+    #[test]
+    fn default_vad_matches_the_contract() {
+        let vad = VadOptions::default();
+        assert_eq!(vad.max_chunk, Time::from_ms(35_000));
+        assert_eq!(vad.overlap, Time::from_ms(500));
+    }
+}

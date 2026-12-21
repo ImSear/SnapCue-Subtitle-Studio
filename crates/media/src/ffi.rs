@@ -6,7 +6,7 @@
 //! symbols actually used are bound.
 
 use libloading::Library;
-use searsub_contracts::{error, tf, Result};
+use snapcue_contracts::{error, tf, Result};
 use std::ffi::{c_char, c_int, c_void, CStr};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -219,9 +219,9 @@ impl FfmsErrorInfo {
         text.to_string_lossy().into_owned()
     }
     /// Maps a failed FFMS2 call to a contract error, preserving cancellation.
-    pub fn to_error(&self, context: &str) -> searsub_contracts::Error {
+    pub fn to_error(&self, context: &str) -> snapcue_contracts::Error {
         if self.error_type() == FFMS_ERROR_CANCELLED {
-            return searsub_contracts::Error::Cancelled;
+            return snapcue_contracts::Error::Cancelled;
         }
         let message = self.message();
         if message.is_empty() {
@@ -287,6 +287,7 @@ pub struct FfmsApi {
         c_int,
         *mut FFMS_ErrorInfo,
     ) -> *const FFMS_Frame,
+    pub reset_output: Option<unsafe extern "C" fn(*mut FFMS_VideoSource)>,
     pub set_output_format_v2: unsafe extern "C" fn(
         *mut FFMS_VideoSource,
         *const c_int,
@@ -443,6 +444,9 @@ impl FfmsApi {
                         *mut FFMS_ErrorInfo
                     ) -> *const FFMS_Frame
                 ),
+                reset_output: library.get::<unsafe extern "C" fn(*mut FFMS_VideoSource)>(
+                    b"FFMS_ResetOutputFormatV\0"
+                ).ok().map(|f| *f),
                 set_output_format_v2: bind!(
                     "FFMS_SetOutputFormatV2",
                     unsafe extern "C" fn(
@@ -539,7 +543,7 @@ impl FfmsApi {
 /// Locates `ffms2.dll` without linking: explicit environment variable first,
 /// then next to the running executable, then the development checkout layout.
 pub fn discover_dll() -> Option<PathBuf> {
-    if let Ok(explicit) = std::env::var("SEARSUB_FFMS2_DLL") {
+    if let Ok(explicit) = std::env::var("SNAPCUE_FFMS2_DLL") {
         let candidate = PathBuf::from(explicit);
         if candidate.is_file() {
             return Some(candidate);

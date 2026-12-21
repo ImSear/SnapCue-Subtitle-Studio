@@ -111,3 +111,27 @@ macro_rules! tf {
     };
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn without_a_translator_the_text_is_returned_as_written() {
+        assert_eq!(tr("Hola"), "Hola");
+    }
+
+    #[test]
+    fn placeholders_are_filled_by_name_with_optional_precision() {
+        let out = format("Línea {id} de {total}: {factor:.2}×", &[("id", &3), ("total", &10), ("factor", &1.23456_f32)]);
+        assert_eq!(out, "Línea 3 de 10: 1.23×");
+        assert_eq!(format("{{literal}} {x}", &[("x", &"ok")]), "{literal} ok");
+        assert_eq!(format("{missing}", &[]), "{missing}");
+        assert_eq!(placeholders("A {a} y {b:.1} {{c}}"), ["a", "b"]);
+    }
+
+    #[test]
+    fn the_macros_format_after_translating() {
+        assert_eq!(crate::tf!("{n} líneas", n = 4), "4 líneas");
+        assert_eq!(crate::t!("Guardar"), "Guardar");
+    }
+}

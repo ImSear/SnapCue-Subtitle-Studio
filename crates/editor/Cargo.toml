@@ -1,10 +1,12 @@
 [package]
-name = "searsub-editor"
+name = "snapcue-editor"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description = "ASS and text subtitle editing, conversion and timing in Rust"
+readme = "README.md"
 [dependencies]
-searsub-contracts.workspace = true
+snapcue-contracts.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

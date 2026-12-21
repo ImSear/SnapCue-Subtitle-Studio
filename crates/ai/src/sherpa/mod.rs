@@ -8,9 +8,9 @@
 //! unavailable; it never prevents the application from starting.
 //!
 //! ```no_run
-//! use searsub_ai::sherpa::{availability, SherpaEngine};
-//! use searsub_ai::speech::{transcribe_chunked, SpeechEngine, SpeechOptions};
-//! use searsub_contracts::Cancellation;
+//! use snapcue_ai::sherpa::{availability, SherpaEngine};
+//! use snapcue_ai::speech::{transcribe_chunked, SpeechEngine, SpeechOptions};
+//! use snapcue_contracts::Cancellation;
 //!
 //! # let audio_16k: Vec<f32> = Vec::new();
 //! let state = availability("parakeet-tdt-0.6b-v3");

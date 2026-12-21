@@ -11,7 +11,7 @@
 
 use crate::asstags::{Item, KKind, Line, Piece, SyllableUnit, Tag, TagKind, parse, split_syllables};
 use crate::core::style_model::AssColor;
-use searsub_contracts::{Result, SubtitleLine, error};
+use snapcue_contracts::{Result, SubtitleLine, error};
 use std::collections::BTreeMap;
 
 /// Prefix of the mark written to the line's *Effect* field.
@@ -73,6 +73,13 @@ const K_BLUR: ParamSpec = p("blur", "Brillo", 1.0, 20.0, 4.0, "");
 const K_FLASH: ParamSpec = p("flash_ms", "Duración del destello", 40.0, 600.0, 160.0, "ms");
 const PERIOD_MS: ParamSpec = p("period_ms", "Periodo", 100.0, 6000.0, 800.0, "ms");
 const PERIOD_S: ParamSpec = p("period_s", "Cada", 0.2, 10.0, 1.0, "s");
+// Timing shared by the movement effects: the text stays still before and after the movement.
+const MOVE_START: ParamSpec = p("start_ms", "Empezar a mover tras", 0.0, 600000.0, 0.0, "ms");
+const MOVE_STOP: ParamSpec = p("stop_ms", "Parar antes del final", 0.0, 600000.0, 0.0, "ms");
+const MOVE_HOLD: ParamSpec = p("hold_ms", "Pausa en cada extremo", 0.0, 10000.0, 0.0, "ms");
+const MOVE_EASE: ParamSpec = p("ease", "Suavizado (0 lineal · 1 suave)", 0.0, 1.0, 0.0, "");
+const MOVE_ONE_WAY: ParamSpec = p("one_way", "Recorrido (0 ida y vuelta · 1 solo ida)", 0.0, 1.0, 0.0, "");
+const MOVE_REVERSE: ParamSpec = p("reverse", "Sentido (0 horario · 1 antihorario)", 0.0, 1.0, 0.0, "");
 
 use TagKind as K;
 
@@ -151,13 +158,14 @@ const CATALOG: &[FxInfo] = &[
         params: &[UNIT, KEEP_ON, K_SCALE, K_BLUR, K_FLASH], adds: &[K::K, K::Color(1), K::Fscy, K::Fry, K::Blur, K::Color(3), K::T] },
     // ---- Periodic movement (4): these generate several lines
     FxInfo { id: "move_every", name_es: "Mover cada N segundos", category: Category::Movimiento, summary_es: "Va y vuelve cada cierto tiempo.",
-        params: &[PERIOD_S, p("dx", "Desplazamiento X", -1000.0, 1000.0, 60.0, "px"), p("dy", "Desplazamiento Y", -1000.0, 1000.0, 0.0, "px")], adds: &[K::Move, K::Pos] },
+        params: &[PERIOD_S, p("dx", "Desplazamiento X", -1000.0, 1000.0, 60.0, "px"), p("dy", "Desplazamiento Y", -1000.0, 1000.0, 0.0, "px"),
+            MOVE_START, MOVE_STOP, MOVE_HOLD, MOVE_EASE, MOVE_ONE_WAY], adds: &[K::Move, K::Pos] },
     FxInfo { id: "bob", name_es: "Flotar", category: Category::Movimiento, summary_es: "Sube y baja suavemente.",
-        params: &[p("amp", "Altura", 1.0, 200.0, 12.0, "px"), p("period_s", "Periodo", 0.4, 8.0, 2.0, "s")], adds: &[K::Move, K::Pos] },
+        params: &[p("amp", "Altura", 1.0, 200.0, 12.0, "px"), p("period_s", "Periodo", 0.4, 8.0, 2.0, "s"), MOVE_START, MOVE_STOP], adds: &[K::Move, K::Pos] },
     FxInfo { id: "sway", name_es: "Balanceo", category: Category::Movimiento, summary_es: "Se balancea de lado a lado y se inclina.",
-        params: &[p("amp", "Amplitud", 1.0, 300.0, 20.0, "px"), p("rot", "Inclinación", 0.0, 30.0, 4.0, "°"), p("period_s", "Periodo", 0.4, 8.0, 2.4, "s")], adds: &[K::Move, K::Pos, K::Frz, K::T] },
+        params: &[p("amp", "Amplitud", 1.0, 300.0, 20.0, "px"), p("rot", "Inclinación", 0.0, 30.0, 4.0, "°"), p("period_s", "Periodo", 0.4, 8.0, 2.4, "s"), MOVE_START, MOVE_STOP], adds: &[K::Move, K::Pos, K::Frz, K::T] },
     FxInfo { id: "circle", name_es: "Órbita", category: Category::Movimiento, summary_es: "Describe un círculo.",
-        params: &[p("radius", "Radio", 5.0, 300.0, 40.0, "px"), p("period_s", "Vuelta completa", 1.0, 10.0, 3.0, "s")], adds: &[K::Move, K::Pos] },
+        params: &[p("radius", "Radio", 5.0, 300.0, 40.0, "px"), p("period_s", "Vuelta completa", 1.0, 10.0, 3.0, "s"), MOVE_START, MOVE_STOP, MOVE_REVERSE], adds: &[K::Move, K::Pos] },
 ];
 
 /// All effects, with unique and stable identifiers.
@@ -804,28 +812,43 @@ fn movimiento(id: &str, line: &SubtitleLine, parsed: &Line, ps: &Ps, dur: i32) -
     // Segments never leave the line, even if the context duration is longer than the real one.
     let line_ms = ((line.end.0 - line.start.0) / 1000).clamp(1, i32::MAX as i64) as i32;
     let dur = dur.min(line_ms);
-    let (period_s, seg_target) = match id {
-        "move_every" => (ps.get("period_s"), ps.get("period_s")),
-        "bob" => (ps.get("period_s"), ps.get("period_s") / 8.0),
-        "sway" => (ps.get("period_s"), ps.get("period_s") / 8.0),
-        _ => (ps.get("period_s"), ps.get("period_s") / 8.0),
-    };
+    // The movement happens between `motion_start` and `motion_end`; before and after, the text stays still.
+    let motion_start = ps.ms("start_ms").clamp(0, dur);
+    let motion_end = dur - ps.ms("stop_ms").clamp(0, dur - motion_start);
+    let period_s = ps.get("period_s");
+    let period_ms = period_s * 1000.0;
+    let hold_ms = ps.get("hold_ms");
+    let ease = ps.get("ease");
+    let one_way = ps.get("one_way") >= 0.5;
+    let direction = if ps.get("reverse") >= 0.5 { -1.0 } else { 1.0 };
+    // `move_every` goes straight in one segment per trip, unless easing or pauses need finer steps.
+    let straight = id == "move_every" && hold_ms <= 0.0 && ease <= 0.0;
+    let seg_target = if straight { period_s } else { period_s / 8.0 };
     let mut seg_ms = (seg_target * 1000.0).round().max(40.0) as i32;
     // At most 300 lines: if they do not fit, the segments are lengthened.
-    if dur / seg_ms > 300 {
-        seg_ms = dur / 300 + 1;
+    let motion_ms = (motion_end - motion_start).max(0);
+    if motion_ms / seg_ms > 300 {
+        seg_ms = motion_ms / 300 + 1;
     }
-    let period_ms = period_s * 1000.0;
     let (dx, dy) = (ps.get("dx"), ps.get("dy"));
     let (amp, rot, radius) = (ps.get("amp"), ps.get("rot"), ps.get("radius"));
+    // `t_ms` counts from the start of the movement.
     let position = |t_ms: f32| -> (f32, f32, f32) {
-        let phase = std::f32::consts::TAU * t_ms / period_ms.max(1.0);
+        let phase = direction * std::f32::consts::TAU * t_ms / period_ms.max(1.0);
         match id {
             "move_every" => {
-                // Triangle: goes to (dx,dy) in one period and returns in the next.
-                let k = (t_ms / period_ms).floor();
-                let f = t_ms / period_ms - k;
-                let u = if (k as i64) % 2 == 0 { f } else { 1.0 - f };
+                // Goes to (dx,dy) in one period, waits `hold_ms`, comes back, waits… (or only goes once).
+                let period = period_ms.max(1.0);
+                let cycle = period + hold_ms.max(0.0);
+                let u = if one_way {
+                    (t_ms / period).min(1.0)
+                } else {
+                    let k = (t_ms / cycle).floor();
+                    let f = ((t_ms - k * cycle) / period).min(1.0);
+                    if (k as i64) % 2 == 0 { f } else { 1.0 - f }
+                };
+                let smooth = u * u * (3.0 - 2.0 * u);
+                let u = u + ease * (smooth - u);
                 (ax + dx * u, ay + dy * u, 0.0)
             }
             "bob" => (ax, ay + amp * phase.sin(), 0.0),
@@ -837,30 +860,40 @@ fn movimiento(id: &str, line: &SubtitleLine, parsed: &Line, ps: &Ps, dur: i32) -
     base.remove(TagKind::Pos);
     base.remove(TagKind::Move);
     base.remove(TagKind::Frz);
+    // Segment boundaries: still before, moving in steps, still after.
+    let mut cuts = vec![0];
+    if motion_start > 0 {
+        cuts.push(motion_start);
+    }
+    let mut t = motion_start;
+    while t < motion_end {
+        t = (t + seg_ms).min(motion_end);
+        cuts.push(t);
+    }
+    if *cuts.last().unwrap() < dur {
+        cuts.push(dur);
+    }
+    let local = |t: i32| (t.clamp(motion_start, motion_end) - motion_start) as f32;
     let mut out = Vec::new();
-    let mut t = 0;
-    let mut index = 0;
-    while t < dur {
-        let end = (t + seg_ms).min(dur);
-        // In `move_every` segments last one period; otherwise, `seg_ms`.
-        let (x1, y1, r1) = position(t as f32);
-        let (x2, y2, r2) = position(end as f32);
+    for pair in cuts.windows(2) {
+        let (t, end) = (pair[0], pair[1]);
+        let (x1, y1, r1) = position(local(t));
+        let (x2, y2, r2) = position(local(end));
         let mut piece = base.clone();
         piece.set(Tag::Move { x1: x1.round(), y1: y1.round(), x2: x2.round(), y2: y2.round(), t: None });
         if id == "sway" {
             piece.set(Tag::Frz(r1));
-            if let Some(Piece::Tags(items)) = piece.pieces.first_mut() {
-                push_t(items, 0, end - t, end - t, vec![Tag::Frz(r2)]);
+            if (r2 - r1).abs() > 1e-3 {
+                if let Some(Piece::Tags(items)) = piece.pieces.first_mut() {
+                    push_t(items, 0, end - t, end - t, vec![Tag::Frz(r2)]);
+                }
             }
         }
         let mut seg = line.clone();
-        seg.start = searsub_contracts::Time(line.start.0 + t as i64 * 1000);
-        seg.end = searsub_contracts::Time(line.start.0 + end as i64 * 1000);
+        seg.start = snapcue_contracts::Time(line.start.0 + t as i64 * 1000);
+        seg.end = snapcue_contracts::Time(line.start.0 + end as i64 * 1000);
         seg.text = piece.render();
         out.push(seg);
-        t = end;
-        index += 1;
-        let _ = index;
     }
     // The last line ends exactly where the original ended.
     if let Some(last) = out.last_mut() {
@@ -872,3 +905,377 @@ fn movimiento(id: &str, line: &SubtitleLine, parsed: &Line, ps: &Ps, dur: i32) -
     out
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    fn line(text: &str) -> SubtitleLine {
+        SubtitleLine { id: 7, start: snapcue_contracts::Time::from_ms(10_000), end: snapcue_contracts::Time::from_ms(14_000), text: text.into(), actor: "Ana".into(), layer: 3, ..SubtitleLine::default() }
+    }
+
+    fn samples() -> Vec<SubtitleLine> {
+        vec![
+            line("Hola mundo"),
+            line("黑暗收网 正面"),
+            line(r"{\an8\pos(200,100)\i1}Dos\Nlíneas con tags"),
+            line(r"{\fad(100,100)\blur2}♪al destino frío que me exige rendir ♪"),
+        ]
+    }
+
+    fn all_params() -> FxParams {
+        FxParams::default()
+    }
+
+    /// All tags in the text (including those inside `\t`).
+    fn every_tag(text: &str) -> Vec<Tag> {
+        fn walk(items: &[Item], out: &mut Vec<Tag>) {
+            for i in items {
+                out.push(i.tag.clone());
+                if let Tag::T { tags, .. } = &i.tag {
+                    walk(tags, out);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        for piece in parse(text).pieces {
+            if let Piece::Tags(items) = piece {
+                walk(&items, &mut out);
+            }
+        }
+        out
+    }
+
+    fn balanced(text: &str) -> bool {
+        let (mut depth, mut ok) = (0i32, true);
+        for c in text.chars() {
+            match c {
+                '{' => depth += 1,
+                '}' => depth -= 1,
+                _ => {}
+            }
+            ok &= (0..=1).contains(&depth);
+        }
+        ok && depth == 0
+    }
+
+    #[test]
+    fn the_catalog_has_thirty_six_effects_with_unique_ids_and_sane_parameters() {
+        let all = catalog();
+        assert_eq!(all.len(), 36);
+        let ids: BTreeSet<&str> = all.iter().map(|f| f.id).collect();
+        assert_eq!(ids.len(), 36, "ids únicos");
+        let count = |c| all.iter().filter(|f| f.category == c).count();
+        assert_eq!((count(Category::Rotulo), count(Category::Texto), count(Category::Karaoke), count(Category::Movimiento)), (15, 5, 12, 4));
+        for f in all {
+            assert!(!f.name_es.is_empty() && !f.summary_es.is_empty(), "{}", f.id);
+            let keys: BTreeSet<&str> = f.params.iter().map(|s| s.key).collect();
+            assert_eq!(keys.len(), f.params.len(), "claves únicas en {}", f.id);
+            for s in f.params {
+                assert!(s.min <= s.default && s.default <= s.max, "{}.{}", f.id, s.key);
+            }
+        }
+        assert!(info("pop_in").is_some() && info("no_existe").is_none());
+    }
+
+    #[test]
+    fn every_effect_keeps_the_visible_text_and_produces_valid_tags() {
+        let params = all_params();
+        for fx in catalog() {
+            for original in samples() {
+                let out = apply(fx.id, &original, &params).unwrap_or_else(|e| panic!("{}: {e}", fx.id));
+                assert!(!out.lines.is_empty(), "{}", fx.id);
+                let original_text = parse(&original.text).plain_text();
+                let joined: String = out.lines.iter().map(|l| parse(&l.text).plain_text()).collect::<Vec<_>>().join("|");
+                for l in &out.lines {
+                    let plain = parse(&l.text).plain_text();
+                    if fx.category == Category::Movimiento {
+                        assert_eq!(plain, original_text, "{} cambió el texto: {}", fx.id, l.text);
+                    }
+                    assert!(balanced(&l.text), "{}: llaves mal: {}", fx.id, l.text);
+                    assert!(!l.text.contains("NaN") && !l.text.contains("inf"), "{}: {}", fx.id, l.text);
+                    assert_eq!(parse(&l.text).render(), l.text, "{} no es estable", fx.id);
+                    assert_eq!((l.actor.as_str(), l.layer, l.style.as_str()), ("Ana", 3, "Default"));
+                    for tag in every_tag(&l.text) {
+                        if let Tag::T { t1, t2, .. } = tag {
+                            let (t1, t2) = (t1.unwrap_or(0), t2.unwrap_or(0));
+                            let line_ms = ((l.end.0 - l.start.0) / 1000) as i32;
+                            assert!(0 <= t1 && t1 <= t2 && t2 <= line_ms, "{}: tiempos {t1}-{t2} fuera de 0-{line_ms} en {}", fx.id, l.text);
+                        }
+                        assert_ne!(tag.kind(), TagKind::Unknown, "{}: etiqueta rara en {}", fx.id, l.text);
+                    }
+                }
+                if fx.category != Category::Movimiento {
+                    // The visible text is kept (except the spaces that separate manual syllables).
+                    assert_eq!(joined.replace(' ', ""), original_text.replace(' ', ""), "{} cambió el texto de {:?}", fx.id, original.text);
+                    assert_eq!(out.lines.len(), 1, "{}", fx.id);
+                    assert!(out.lines[0].effect == format!("{MARKER_PREFIX}{}", fx.id));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn applying_twice_gives_the_same_result_and_switching_does_not_stack() {
+        let params = all_params();
+        for fx in catalog().iter().filter(|f| f.category != Category::Movimiento) {
+            let once = apply(fx.id, &line(r"{\an8}Hola mundo"), &params).unwrap().lines.remove(0);
+            let twice = apply(fx.id, &once, &params).unwrap().lines.remove(0);
+            assert_eq!(once.text, twice.text, "{} apilado", fx.id);
+            let switched = apply("fade", &once, &params).unwrap().lines.remove(0);
+            if fx.id.starts_with("slide_") {
+                // Removing a slide leaves the real position as \pos.
+                assert_eq!(switched.text, r"{\an8\pos(960,980)\fad(300,300)}Hola mundo", "cambiar de {} a fade", fx.id);
+            } else {
+                assert_eq!(switched.text, r"{\an8\fad(300,300)}Hola mundo", "cambiar de {} a fade", fx.id);
+            }
+        }
+    }
+
+    #[test]
+    fn removing_an_effect_restores_the_original_visible_text_and_user_tags() {
+        let params = all_params();
+        for fx in catalog().iter().filter(|f| f.category == Category::Rotulo) {
+            let original = line(r"{\an8\pos(300,200)\i1}Hola");
+            let applied = apply(fx.id, &original, &params).unwrap().lines.remove(0);
+            let restored = remove_fx(fx.id, &applied.text);
+            let line = parse(&restored);
+            assert_eq!(line.plain_text(), "Hola", "{}", fx.id);
+            assert_eq!(line.get(TagKind::An), Some(&Tag::An(8)), "{}: {restored}", fx.id);
+            assert_eq!(line.get(TagKind::I), Some(&Tag::I(true)), "{}: {restored}", fx.id);
+            assert_eq!(line.get(TagKind::Pos), Some(&Tag::Pos(300.0, 200.0)), "{}: {restored}", fx.id);
+            assert_eq!(line.get(TagKind::Move), None, "{}: {restored}", fx.id);
+        }
+        // In text and karaoke, the result is plain text with the user's block.
+        for id in ["typewriter", "wave", "k_fill", "k_glow"] {
+            let applied = apply(id, &line(r"{\an8}Hola mundo"), &params).unwrap().lines.remove(0);
+            assert_eq!(remove_fx(id, &applied.text), r"{\an8}Hola mundo", "{id}");
+        }
+    }
+
+    #[test]
+    fn strip_fx_removes_animation_but_keeps_the_users_own_formatting() {
+        let animated = apply("typewriter", &line(r"{\an8\blur40}Hola"), &all_params()).unwrap().lines.remove(0).text;
+        assert_eq!(strip_fx(&animated), r"{\an8\blur40}Hola");
+        assert_eq!(strip_fx(r"{\fad(300,300)\blur40}Hola"), r"{\blur40}Hola");
+        assert_eq!(strip_fx(r"{\k20}ka{\k30}ra"), "kara");
+        assert_eq!(strip_fx("Sin nada"), "Sin nada");
+        assert_eq!(strip_fx(r"{\i1}a{\i0}b"), r"{\i1}a{\i0}b");
+    }
+
+    #[test]
+    fn recipes_match_the_catalog_table() {
+        let p = all_params();
+        let one = |id: &str, text: &str| apply(id, &line(text), &p).unwrap().lines.remove(0).text;
+        assert_eq!(one("fade", "Hola"), r"{\fad(300,300)}Hola");
+        assert_eq!(one("pop_in", "Hola"), r"{\fscx0\fscy0\t(0,148,\fscx115\fscy115)\t(148,260,\fscx100\fscy100)}Hola");
+        assert_eq!(one("blur_in", "Hola"), r"{\blur20\alpha&HFF&\t(0,450,\blur0\alpha&H00&)}Hola");
+        assert_eq!(one("spin_in", "Hola"), r"{\frz360\fscx0\fscy0\t(0,520,\frz0\fscx100\fscy100)}Hola");
+        assert_eq!(one("flip_in", "Hola"), r"{\frx90\alpha&HFF&\t(0,420,\frx0\alpha&H00&)}Hola");
+        assert_eq!(one("spacing_in", "Hola"), r"{\fsp30\alpha&HFF&\t(0,520,\fsp0\alpha&H00&)}Hola");
+        assert_eq!(one("ken_burns", "Hola"), r"{\t(0,4000,\fscx108\fscy108)}Hola");
+        assert_eq!(one("slide_in", r"{\pos(500,400)}Hola"), r"{\move(200,400,500,400,0,300)}Hola");
+        assert_eq!(one("slide_out", r"{\pos(500,400)}Hola"), r"{\move(500,400,800,400,3700,4000)}Hola");
+        assert_eq!(one("wipe_reveal", "Hola"), r"{\clip(691,911,691,1009)\t(0,500,\clip(691,911,1229,1009))}Hola");
+        // For per-character and karaoke.
+        assert_eq!(one("typewriter", "Hi"), r"{\alpha&HFF&\t(0,1,\alpha&H00&)}H{\alpha&HFF&\t(60,61,\alpha&H00&)}i");
+        assert_eq!(one("k_fill", "ab"), r"{\kf200}a{\kf200}b");
+        assert_eq!(one("k_outline", "ab"), r"{\ko200}a{\ko200}b");
+        assert_eq!(one("k_pop", "ab"), r"{\k200\t(0,90,\fscx125\fscy125)\t(90,200,\fscx100\fscy100)}a{\k200\t(2000,2090,\fscx125\fscy125)\t(2090,2200,\fscx100\fscy100)}b");
+        assert_eq!(one("char_drop", "a"), r"{\fscy0\t(0,200,\fscy100)}a");
+    }
+
+    #[test]
+    fn karaoke_durations_sum_exactly_to_the_line_duration() {
+        let p = all_params();
+        for text in ["Hola mundo", "黑暗收网", "a b c", "uno dos tres cuatro cinco", r"Hola\Nmundo"] {
+            for unit in [0.0, 1.0] {
+                let mut params = p.clone();
+                params.values.insert("unit".into(), unit);
+                let out = apply("k_fill", &line(text), &params).unwrap().lines.remove(0).text;
+                let total: i32 = every_tag(&out).iter().filter_map(|t| if let Tag::K { cs, .. } = t { Some(*cs) } else { None }).sum();
+                assert_eq!(total, 400, "{text} unidad {unit}: {out}");
+            }
+        }
+        let mut manual = p.clone();
+        manual.values.insert("unit".into(), 2.0);
+        let out = apply("k_fill", &line("ka|ra|o|ke"), &manual).unwrap().lines.remove(0).text;
+        assert_eq!(parse(&out).plain_text(), "karaoke");
+        assert_eq!(every_tag(&out).iter().filter(|t| matches!(t, Tag::K { .. })).count(), 4);
+    }
+
+    #[test]
+    fn karaoke_can_keep_the_existing_timing() {
+        let mut params = all_params();
+        params.values.insert("keep_timing".into(), 1.0);
+        params.values.insert("unit".into(), 2.0);
+        let out = apply("k_fill", &line(r"{\k10}ka{\k90}ra"), &params).unwrap().lines.remove(0).text;
+        assert_eq!(out, r"{\kf10}ka{\kf90}ra");
+    }
+
+    #[test]
+    fn karaoke_presets_combine_the_single_effects_and_respect_the_timing() {
+        let params = all_params();
+        let text = r"{\k10}ka{\k90}ra";
+        for (id, wanted) in [
+            ("kp_pop_fill", vec![r"\kf10", r"\fscx", r"\fscy"]),
+            ("kp_neon", vec![r"\kf10", r"\blur", r"\3c"]),
+            ("kp_bounce_fill", vec![r"\kf10", r"\fry"]),
+            ("kp_flash_pop", vec![r"\k10", r"\1c", r"\fscx"]),
+            ("kp_full", vec![r"\kf10", r"\fscx", r"\blur"]),
+            ("kp_party", vec![r"\k10", r"\1c", r"\fry", r"\blur"]),
+        ] {
+            let out = apply(id, &line(text), &params).unwrap().lines.remove(0).text;
+            for tag in wanted {
+                assert!(out.contains(tag), "{id}: missing {tag} in {out}");
+            }
+            assert!(out.contains("ka") && out.contains("ra"), "{id}: {out}");
+            // The preset leaves nothing of itself behind when removed.
+            let cleaned = remove_fx(id, &out);
+            assert!(!cleaned.contains(r"\kf") && !cleaned.contains(r"\t("), "{id}: {cleaned}");
+            assert_eq!(apply(id, &line(text), &params).unwrap().lines.remove(0).text, out, "{id} is deterministic");
+        }
+    }
+
+    #[test]
+    fn the_syllable_timing_offsets_the_per_syllable_transforms() {
+        let out = apply("k_flash", &line("ab"), &all_params()).unwrap().lines.remove(0).text;
+        // 2 syllables of 200 cs: the second starts at 2000 ms.
+        assert!(out.contains(r"{\k200\t(2000,2080,\1c&H50E6FF&)\t(2080,2160,\1c&HFFFFFF&)}b"), "{out}");
+    }
+
+    #[test]
+    fn long_lines_stay_under_the_tag_budget() {
+        let mut params = all_params();
+        params.duration_ms = 600_000; // 10 minutes
+        for id in ["shake", "pulse", "flicker", "glow", "rainbow", "wave"] {
+            let out = apply(id, &line("Hola mundo largo"), &params).unwrap().lines.remove(0);
+            let timed = every_tag(&out.text).iter().filter(|t| matches!(t, Tag::T { .. })).count();
+            assert!(timed <= 400, "{id}: {timed} etiquetas \\t");
+        }
+        let mut fast = all_params();
+        fast.values.insert("step_ms".into(), 600.0);
+        let long = "a".repeat(200);
+        let out = apply("typewriter", &line(&long), &fast).unwrap().lines.remove(0).text;
+        let last = every_tag(&out).iter().filter_map(|t| if let Tag::T { t2: Some(t2), .. } = t { Some(*t2) } else { None }).max().unwrap();
+        assert!(last <= 4000, "la última letra aparece dentro de la línea: {last}");
+    }
+
+    #[test]
+    fn motion_effects_split_the_line_into_contiguous_segments() {
+        let params = all_params();
+        let original = line(r"{\an5\pos(960,540)}Hola");
+        for id in ["move_every", "bob", "sway", "circle"] {
+            let out = apply(id, &original, &params).unwrap().lines;
+            assert!(out.len() >= 2, "{id}");
+            assert_eq!(out[0].start, original.start);
+            assert_eq!(out.last().unwrap().end, original.end);
+            for pair in out.windows(2) {
+                assert_eq!(pair[0].end, pair[1].start, "{id}: tramos contiguos");
+                // Continuity: where one \move ends, the next one starts.
+                let end = match parse(&pair[0].text).get(TagKind::Move) { Some(Tag::Move { x2, y2, .. }) => (*x2, *y2), other => panic!("{id}: {other:?}") };
+                let start = match parse(&pair[1].text).get(TagKind::Move) { Some(Tag::Move { x1, y1, .. }) => (*x1, *y1), other => panic!("{id}: {other:?}") };
+                assert_eq!(end, start, "{id}");
+            }
+            let total: i64 = out.iter().map(|l| l.end.0 - l.start.0).sum();
+            assert_eq!(total, original.end.0 - original.start.0, "{id}: duraciones suman la original");
+            assert!(out.iter().all(|l| parse(&l.text).get(TagKind::An) == Some(&Tag::An(5))), "{id} conserva \\an5");
+        }
+        // Move every 1 s toward (+60,0): segment 1 from 960 to 1020, and segment 2 back.
+        let every = apply("move_every", &original, &params).unwrap().lines;
+        assert_eq!(every.len(), 4);
+        assert!(every[0].text.contains(r"\move(960,540,1020,540)"), "{}", every[0].text);
+        assert!(every[1].text.contains(r"\move(1020,540,960,540)"), "{}", every[1].text);
+        // The orbit returns to the starting point after one full turn.
+        let mut circle = params.clone();
+        circle.values.insert("period_s".into(), 2.0);
+        let ring = apply("circle", &line(r"{\pos(500,500)}x"), &circle).unwrap().lines;
+        let (first, last) = (ring[0].text.clone(), ring[ring.len() / 2 - 1].text.clone());
+        assert!(first.contains(r"\move(500,500,"), "{first}");
+        assert!(last.contains(",500,500)"), "{last}");
+    }
+
+    /// Start delay, stop before the end, pauses at the ends, easing, one-way and the orbit's direction.
+    #[test]
+    fn motion_timing_settings_shape_the_movement() {
+        let mv = |text: &str| match parse(text).get(TagKind::Move) {
+            Some(Tag::Move { x1, y1, x2, y2, .. }) => (*x1, *y1, *x2, *y2),
+            other => panic!("{other:?}"),
+        };
+        let original = line(r"{\pos(960,540)}Hola");
+        let total = original.end.0 - original.start.0;
+        let mut params = all_params();
+        params.values.insert("start_ms".into(), 500.0);
+        params.values.insert("stop_ms".into(), 1000.0);
+        let out = apply("move_every", &original, &params).unwrap().lines;
+        assert_eq!(mv(&out[0].text), (960.0, 540.0, 960.0, 540.0), "still until the movement starts");
+        assert_eq!(out[0].end.0 - out[0].start.0, 500_000);
+        let last = out.last().unwrap();
+        let (x1, y1, x2, y2) = mv(&last.text);
+        assert_eq!((x1, y1), (x2, y2), "still after it stops");
+        assert_eq!(last.end.0 - last.start.0, 1_000_000);
+        assert_eq!(out.iter().map(|l| l.end.0 - l.start.0).sum::<i64>(), total);
+
+        // One way: it reaches (+60,0) after one period and stays there.
+        let mut once = all_params();
+        once.values.insert("one_way".into(), 1.0);
+        let out = apply("move_every", &original, &once).unwrap().lines;
+        assert_eq!(mv(&out[0].text), (960.0, 540.0, 1020.0, 540.0));
+        assert!(out[1..].iter().all(|l| mv(&l.text) == (1020.0, 540.0, 1020.0, 540.0)));
+
+        // Pauses at each end: after arriving it waits before coming back.
+        let mut hold = all_params();
+        hold.values.insert("hold_ms".into(), 1000.0);
+        let out = apply("move_every", &original, &hold).unwrap().lines;
+        let at_end: Vec<_> = out.iter().filter(|l| mv(&l.text) == (1020.0, 540.0, 1020.0, 540.0)).collect();
+        assert!(!at_end.is_empty(), "segments standing still at the far end");
+
+        // Easing: the first step moves less than a linear one.
+        let mut eased = all_params();
+        eased.values.insert("ease".into(), 1.0);
+        let out = apply("move_every", &original, &eased).unwrap().lines;
+        let (x1, _, x2, _) = mv(&out[0].text);
+        assert!(x2 - x1 < 60.0 / 8.0, "a soft start: {x1} → {x2}");
+
+        // The orbit turns the other way.
+        let mut reverse = all_params();
+        reverse.values.insert("reverse".into(), 1.0);
+        let cw = mv(&apply("circle", &original, &all_params()).unwrap().lines[0].text);
+        let ccw = mv(&apply("circle", &original, &reverse).unwrap().lines[0].text);
+        assert!((cw.2 - 960.0) * (ccw.2 - 960.0) < 0.0, "{cw:?} vs {ccw:?}");
+    }
+
+    #[test]
+    fn sway_adds_a_tilt_that_blends_over_each_segment() {
+        let out = apply("sway", &line(r"{\pos(960,540)}Hola"), &all_params()).unwrap().lines;
+        let first = parse(&out[0].text);
+        assert!(matches!(first.get(TagKind::Frz), Some(Tag::Frz(v)) if v.abs() < 0.01));
+        assert!(every_tag(&out[0].text).iter().any(|t| matches!(t, Tag::T { .. })));
+    }
+
+    #[test]
+    fn unknown_effects_and_empty_text_are_handled() {
+        assert!(apply("no_existe", &line("x"), &all_params()).is_err());
+        // Empty text in text/karaoke effects: the line stays as it was.
+        let out = apply("typewriter", &line(r"{\an8}"), &all_params()).unwrap();
+        assert_eq!(out.lines.len(), 1);
+        assert_eq!(out.lines[0].text, r"{\an8}");
+    }
+
+    #[test]
+    fn parameters_are_clamped_to_their_range() {
+        let mut params = all_params();
+        params.values.insert("in_ms".into(), 999_999.0);
+        params.values.insert("out_ms".into(), -50.0);
+        let out = apply("fade", &line("Hola"), &params).unwrap().lines.remove(0).text;
+        assert_eq!(out, r"{\fad(5000,0)}Hola");
+    }
+
+    #[test]
+    fn an_effect_marker_is_not_written_over_an_unrelated_effect_field() {
+        let mut original = line("Hola");
+        original.effect = "karaoke".into();
+        let out = apply("fade", &original, &all_params()).unwrap().lines.remove(0);
+        assert_eq!(out.effect, "karaoke", "no se pisa un Efecto de otra herramienta");
+    }
+}

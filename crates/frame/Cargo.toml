@@ -1,0 +1,7 @@
+[package]
+name = "snapcue-frame"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Frame request planning for variable-rate timelines and bounded reverse playback"
+readme = "README.md"

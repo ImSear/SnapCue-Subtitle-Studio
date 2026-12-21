@@ -1,7 +1,7 @@
 ﻿//! Storage: SQLite cache catalog and import by copy.
 //!
 //! `docs/IMPLEMENTATION.md` (lines 42–48): configuration in
-//! `%APPDATA%/SearSubAI`, regenerable cache in `%LOCALAPPDATA%/SearSubAI/cache`
+//! `%APPDATA%/SnapCue`, regenerable cache in `%LOCALAPPDATA%/SnapCue/cache`
 //! with SQLite catalog and atomic writes; configurable 20 GiB disk, LRU
 //! without evicting active resources (pins). Lines 62–66: existing data
 //! in `~/.ocr_snap` is imported by explicit copy without touching the originals.

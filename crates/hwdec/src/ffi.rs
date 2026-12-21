@@ -1,7 +1,7 @@
 //! FFI declarations for `csrc/hwdec.h`. The `repr(C)` types mirror the field order
 //! of the header; bindgen is not used so as not to depend on libclang.
 
-use std::os::raw::{c_char, c_int};
+use std::os::raw::{c_char, c_int, c_void};
 
 pub const HWDEC_EOF: c_int = 1;
 pub const HWDEC_ERR_ARG: c_int = -1;
@@ -45,21 +45,58 @@ pub struct HwdecFrame {
     pub rows: [i32; 2],
 }
 
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct HwdecGpuFrame {
+    pub on_gpu: i32,
+    pub in_ram: i32,
+    pub slot: i32,
+    pub generation: i32,
+    pub handle_y: *mut c_void,
+    pub handle_uv: *mut c_void,
+    pub tex_width: i32,
+    pub tex_height: i32,
+    pub gpu_failed: i32,
+    pub reserved: i32,
+}
+
 unsafe extern "C" {
-    pub fn hwdec_open(
+    pub fn hwdec_open_on(
         path_utf8: *const c_char,
         prefer_hw: c_int,
+        has_luid: c_int,
+        luid: i64,
         out: *mut *mut HwdecCtx,
         err: *mut c_char,
         err_len: c_int,
     ) -> c_int;
-    pub fn hwdec_close(h: *mut HwdecCtx);
-    pub fn hwdec_get_info(h: *const HwdecCtx, info: *mut HwdecInfo);
-    pub fn hwdec_seek(h: *mut HwdecCtx, target_us: i64, err: *mut c_char, err_len: c_int)
-    -> c_int;
-    pub fn hwdec_next_frame(
+    pub fn hwdec_adapter_luid(h: *const HwdecCtx, luid: *mut i64) -> c_int;
+    pub fn hwdec_peek_span(
         h: *mut HwdecCtx,
+        pts: *mut i64,
+        next: *mut i64,
+        last: *mut c_int,
+        err: *mut c_char,
+        err_len: c_int,
+    ) -> c_int;
+    pub fn hwdec_discard_peeked(h: *mut HwdecCtx);
+    pub fn hwdec_next_frame_to(
+        h: *mut HwdecCtx,
+        slot: c_int,
+        also_ram: c_int,
         frame: *mut HwdecFrame,
+        gpu: *mut HwdecGpuFrame,
+        err: *mut c_char,
+        err_len: c_int,
+    ) -> c_int;
+    pub fn hwdec_close(h: *mut HwdecCtx);
+    pub fn hwdec_release_slot(h: *mut HwdecCtx, slot: c_int);
+    pub fn hwdec_get_info(h: *const HwdecCtx, info: *mut HwdecInfo);
+    pub fn hwdec_sparse_targets(h: *mut HwdecCtx, pts: *const i64, count: c_int, through: i64) -> c_int;
+    pub fn hwdec_seek_ex(
+        h: *mut HwdecCtx,
+        target_us: i64,
+        from_keyframe: c_int,
         err: *mut c_char,
         err_len: c_int,
     ) -> c_int;

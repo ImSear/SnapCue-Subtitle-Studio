@@ -15,7 +15,7 @@
 //! are remapped onto the real timeline.
 
 use crate::whisper::SAMPLE_RATE;
-use searsub_contracts::Time;
+use snapcue_contracts::Time;
 
 /// Detected continuous speech region (times in the original audio scale).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -240,3 +240,145 @@ impl SpeechPlan {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tone(seconds: f32, frequency: f32, amplitude: f32) -> Vec<f32> {
+        let count = (seconds * SAMPLE_RATE as f32) as usize;
+        (0..count)
+            .map(|i| {
+                let t = i as f32 / SAMPLE_RATE as f32;
+                (2.0 * std::f32::consts::PI * frequency * t).sin() * amplitude
+            })
+            .collect()
+    }
+
+    fn silence(seconds: f32) -> Vec<f32> {
+        vec![0.0; (seconds * SAMPLE_RATE as f32) as usize]
+    }
+
+    fn params() -> EnergyVadParams {
+        EnergyVadParams {
+            pad_ms: 0,
+            ..EnergyVadParams::default()
+        }
+    }
+
+    #[test]
+    fn silence_has_no_speech() {
+        assert!(detect_speech(&silence(2.0), &params()).is_empty());
+        assert!(detect_speech(&[], &params()).is_empty());
+    }
+
+    #[test]
+    fn single_tone_is_one_region() {
+        let mut audio = silence(0.5);
+        audio.extend(tone(1.0, 440.0, 0.5));
+        audio.extend(silence(0.5));
+        let regions = detect_speech(&audio, &params());
+        assert_eq!(regions.len(), 1, "{regions:?}");
+        // The region must cover the tone (0.5 s to 1.5 s) within one frame.
+        assert!(regions[0].start.ms() >= 450 && regions[0].start.ms() <= 600);
+        assert!(regions[0].end.ms() >= 1400 && regions[0].end.ms() <= 1550);
+    }
+
+    #[test]
+    fn two_tones_separated_by_long_silence_are_two_regions() {
+        let mut audio = silence(0.3);
+        audio.extend(tone(0.6, 300.0, 0.4));
+        audio.extend(silence(0.8));
+        audio.extend(tone(0.6, 300.0, 0.4));
+        audio.extend(silence(0.3));
+        let p = EnergyVadParams {
+            min_silence_ms: 200,
+            ..params()
+        };
+        let regions = detect_speech(&audio, &p);
+        assert_eq!(regions.len(), 2, "{regions:?}");
+        assert!(regions[0].end < regions[1].start);
+    }
+
+    #[test]
+    fn short_blip_is_removed() {
+        let mut audio = silence(0.5);
+        audio.extend(tone(0.08, 500.0, 0.5)); // 80 ms < 250 ms minimum
+        audio.extend(silence(0.5));
+        assert!(detect_speech(&audio, &params()).is_empty());
+    }
+
+    #[test]
+    fn close_tones_merge_into_one_region() {
+        let mut audio = silence(0.3);
+        audio.extend(tone(0.5, 300.0, 0.4));
+        audio.extend(silence(0.05)); // 50 ms < 100 ms minimum silence
+        audio.extend(tone(0.5, 300.0, 0.4));
+        audio.extend(silence(0.3));
+        let regions = detect_speech(&audio, &params());
+        assert_eq!(regions.len(), 1, "{regions:?}");
+    }
+
+    #[test]
+    fn padding_is_clamped_to_bounds() {
+        let audio = tone(1.0, 440.0, 0.5);
+        let p = EnergyVadParams {
+            pad_ms: 500,
+            min_speech_ms: 100,
+            ..EnergyVadParams::default()
+        };
+        let regions = detect_speech(&audio, &p);
+        assert_eq!(regions.len(), 1);
+        assert_eq!(regions[0].start, Time(0));
+        assert_eq!(regions[0].end, samples_to_time(audio.len()));
+    }
+
+    #[test]
+    fn plan_concatenates_and_maps_times() {
+        let mut audio = silence(0.5);
+        audio.extend(tone(0.5, 300.0, 0.4)); // 0.5 s – 1.0 s
+        audio.extend(silence(1.0)); // 1.0 s – 2.0 s
+        audio.extend(tone(0.5, 300.0, 0.4)); // 2.0 s – 2.5 s
+        let regions = detect_speech(
+            &audio,
+            &EnergyVadParams {
+                min_silence_ms: 200,
+                pad_ms: 0,
+                ..EnergyVadParams::default()
+            },
+        );
+        assert_eq!(regions.len(), 2);
+        let plan = SpeechPlan::from_regions(&audio, &regions);
+        assert_eq!(plan.region_count(), 2);
+        // The concatenated block is ~1 s (two 0.5 s tones).
+        assert!((plan.samples().len() as f32 / 16_000.0 - 1.0).abs() < 0.1);
+        // The start of the block corresponds to the start of the first original tone.
+        let mapped = plan.original_time(Time(0));
+        assert!(mapped.ms() >= 400 && mapped.ms() <= 600, "{mapped:?}");
+        // A sample at the beginning of the second span falls in the second tone.
+        let second_out = time_to_samples(Time::from_ms(600));
+        let original = plan.original_sample(second_out);
+        assert!(
+            samples_to_time(original).ms() >= 1900,
+            "{} ms",
+            samples_to_time(original).ms()
+        );
+    }
+
+    #[test]
+    fn plan_of_empty_regions_is_empty() {
+        let audio = tone(0.2, 440.0, 0.5);
+        let plan = SpeechPlan::from_regions(&audio, &[]);
+        assert!(plan.is_empty());
+        assert_eq!(plan.region_count(), 0);
+        assert_eq!(plan.original_time(Time(1234)), Time(1234));
+    }
+
+    #[test]
+    fn region_duration_is_non_negative() {
+        let region = SpeechRegion {
+            start: Time::from_ms(500),
+            end: Time::from_ms(1500),
+        };
+        assert_eq!(region.duration(), Time::from_ms(1000));
+    }
+}
